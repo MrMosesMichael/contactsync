@@ -26,7 +26,7 @@ public static class SyncReportWriter
         sb.AppendLine(string.Join(',',
             Csv(action), Csv(reason), Csv(c.BestName), Csv(c.Company),
             Csv(string.Join("; ", c.Emails.Select(e => e.Address))),
-            Csv(string.Join("; ", c.Phones.Select(p => p.Number))),
+            Csv(string.Join("; ", c.Phones.Select(p => $"{p.Kind} {p.Number}"))),
             Csv(string.Join("; ", c.Labels))));
 
     internal static string Csv(string? s)

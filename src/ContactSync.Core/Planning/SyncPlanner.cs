@@ -62,9 +62,8 @@ public static class SyncPlanner
             }
             else if (links.TryGetValue(desired.SourceId, out var link)
                      && link.ResourceName == existing.ResourceName
-                     && link.Etag is not null
-                     && existing.Etag is not null
-                     && link.Etag != existing.Etag)
+                     && link.GmailHash is not null
+                     && link.GmailHash != ContentHasher.Compute(existing.Data))
             {
                 updates.Add(new UpdateOp(existing, desired, hash, UpdateReason.EditedInGmail));
             }

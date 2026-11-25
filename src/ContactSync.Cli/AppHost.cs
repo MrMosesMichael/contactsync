@@ -1,3 +1,4 @@
+using ContactSync.Core.Abstractions;
 using ContactSync.Core.Engine;
 using ContactSync.Core.Infrastructure;
 using ContactSync.Google;
@@ -65,8 +66,13 @@ internal sealed class AppHost : IDisposable
 
     public GooglePeopleTarget Target() => new(GoogleAuth(), Logger<GooglePeopleTarget>());
 
-    public async Task<SyncEngine> EngineAsync() =>
-        new(await SourceAsync().ConfigureAwait(false), Target(), State, Settings, Paths, Logger<SyncEngine>());
+    public async Task<SyncEngine> EngineAsync(string? sourceFile = null)
+    {
+        IContactSource source = sourceFile is null
+            ? await SourceAsync().ConfigureAwait(false)
+            : new JsonFileContactSource(sourceFile);
+        return new SyncEngine(source, Target(), State, Settings, Paths, Logger<SyncEngine>());
+    }
 
     public void SaveSettings() => Settings.Save(Paths.SettingsFile);
 

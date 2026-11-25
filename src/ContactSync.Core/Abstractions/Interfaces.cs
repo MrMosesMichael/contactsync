@@ -69,6 +69,10 @@ public interface ISecretStore
     IEnumerable<string> List(string prefix);
 }
 
-public sealed record LinkState(string SourceId, string ResourceName, string ContentHash, string? Etag, DateTimeOffset UpdatedUtc);
+/// <param name="ContentHash">Hash of the Outlook content we last wrote (also stored on the Google contact).</param>
+/// <param name="GmailHash">Hash of the Gmail contact exactly as Google returned it right after our last write.
+/// If the live Gmail contact hashes differently, someone edited it on the phone or in Gmail.
+/// (Google etags can't be used for this; they're shared across contacts.)</param>
+public sealed record LinkState(string SourceId, string ResourceName, string ContentHash, string? GmailHash, DateTimeOffset UpdatedUtc);
 
 public sealed record RunRecord(long Id, DateTimeOffset StartedUtc, DateTimeOffset? FinishedUtc, string Mode, string? Outcome, string? Summary);

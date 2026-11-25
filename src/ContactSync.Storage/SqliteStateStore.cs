@@ -37,6 +37,10 @@ public sealed class SqliteStateStore : ISyncStateStore
             summary      TEXT
         );
         """,
+        // v2: Gmail-side content fingerprint replaces etag comparison (etags aren't per-contact).
+        """
+        ALTER TABLE links ADD COLUMN gmail_hash TEXT;
+        """,
     ];
 
     public SqliteStateStore(string dbPath)
@@ -84,7 +88,7 @@ public sealed class SqliteStateStore : ISyncStateStore
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT source_id, resource_name, content_hash, etag, updated_utc FROM links;";
+        cmd.CommandText = "SELECT source_id, resource_name, content_hash, gmail_hash, updated_utc FROM links;";
         using var r = cmd.ExecuteReader();
         var result = new Dictionary<string, LinkState>(StringComparer.Ordinal);
         while (r.Read())
@@ -104,12 +108,12 @@ public sealed class SqliteStateStore : ISyncStateStore
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO links (source_id, resource_name, content_hash, etag, updated_utc)
+            INSERT INTO links (source_id, resource_name, content_hash, gmail_hash, updated_utc)
             VALUES ($s, $r, $h, $e, $u)
             ON CONFLICT(source_id) DO UPDATE SET
                 resource_name = excluded.resource_name,
                 content_hash  = excluded.content_hash,
-                etag          = excluded.etag,
+                gmail_hash    = excluded.gmail_hash,
                 updated_utc   = excluded.updated_utc;
             """;
         var ps = cmd.Parameters.Add("$s", SqliteType.Text);
@@ -122,7 +126,7 @@ public sealed class SqliteStateStore : ISyncStateStore
             ps.Value = l.SourceId;
             pr.Value = l.ResourceName;
             ph.Value = l.ContentHash;
-            pe.Value = (object?)l.Etag ?? DBNull.Value;
+            pe.Value = (object?)l.GmailHash ?? DBNull.Value;
             pu.Value = l.UpdatedUtc.ToString("O");
             cmd.ExecuteNonQuery();
         }

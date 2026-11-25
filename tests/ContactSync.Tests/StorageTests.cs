@@ -24,7 +24,7 @@ public sealed class StorageTests : IDisposable
         var links = s.GetLinks();
         Assert.Equal(2, links.Count);
         Assert.Equal("h2", links["o1"].ContentHash);
-        Assert.Null(links["o2"].Etag);
+        Assert.Null(links["o2"].GmailHash);
 
         s.RemoveLinksByResourceName(["people/1"]);
         Assert.False(s.GetLinks().ContainsKey("o1"));

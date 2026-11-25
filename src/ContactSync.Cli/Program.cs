@@ -104,10 +104,11 @@ whoami.SetAction(pr => Run(pr, async (host, ct) =>
 var apply = new Option<bool>("--apply") { Description = "Actually write to Gmail (default is a dry run that only writes a report)" };
 var approveFirst = new Option<bool>("--approve-first-sync") { Description = "Confirm you've reviewed the first-sync report" };
 var allowDeletes = new Option<bool>("--allow-large-deletes") { Description = "Override the safety hold on unusually many deletions (a backup is taken first)" };
-var sync = new Command("sync", "Sync Outlook contacts to Gmail (dry run unless --apply)") { apply, approveFirst, allowDeletes };
+var fromFile = new Option<FileInfo?>("--from-file") { Description = "TESTING ONLY: read contacts from a JSON file instead of Outlook" };
+var sync = new Command("sync", "Sync Outlook contacts to Gmail (dry run unless --apply)") { apply, approveFirst, allowDeletes, fromFile };
 sync.SetAction(pr => Run(pr, async (host, ct) =>
 {
-    var engine = await host.EngineAsync();
+    var engine = await host.EngineAsync(pr.GetValue(fromFile)?.FullName);
     var request = new SyncRequest(
         pr.GetValue(apply) ? SyncMode.Apply : SyncMode.DryRun,
         AllowLargeDeletes: pr.GetValue(allowDeletes),

@@ -37,15 +37,31 @@ public class SyncPlannerTests
     }
 
     [Fact]
-    public void Gmail_side_edit_is_detected_via_etag_and_overwritten()
+    public void Gmail_side_edit_is_detected_by_content_and_overwritten()
     {
-        var o = Person("o1", "Ann", "Lee");
+        var o = Person("o1", "Ann", "Lee", phone: "555 0100");
+        var asWritten = Managed(o, "people/1");
         var links = new Dictionary<string, LinkState>
         {
-            ["o1"] = new("o1", "people/1", ContentHasher.Compute(o), "etag-we-wrote", DateTimeOffset.UtcNow),
+            ["o1"] = new("o1", "people/1", ContentHasher.Compute(o), ContentHasher.Compute(asWritten.Data), DateTimeOffset.UtcNow),
         };
-        var plan = SyncPlanner.Plan([o], [Managed(o, "people/1", etag: "etag-after-phone-edit")], links, Safety);
+        var editedOnPhone = asWritten with { Data = asWritten.Data with { Phones = [new PhoneNumber("555 9999", PhoneKind.Mobile)] } };
+
+        var plan = SyncPlanner.Plan([o], [editedOnPhone], links, Safety);
         Assert.Equal(UpdateReason.EditedInGmail, Assert.Single(plan.Updates).Reason);
+    }
+
+    [Fact]
+    public void Shared_etag_changes_alone_do_not_trigger_updates()
+    {
+        var o = Person("o1", "Ann", "Lee");
+        var asWritten = Managed(o, "people/1", etag: "etag-at-write");
+        var links = new Dictionary<string, LinkState>
+        {
+            ["o1"] = new("o1", "people/1", ContentHasher.Compute(o), ContentHasher.Compute(asWritten.Data), DateTimeOffset.UtcNow),
+        };
+        var plan = SyncPlanner.Plan([o], [asWritten with { Etag = "etag-bumped-by-another-contact" }], links, Safety);
+        Assert.False(plan.HasChanges);
     }
 
     [Fact]

@@ -158,15 +158,17 @@ public sealed class SyncEngine(
 
     private void HealLinks(IReadOnlyList<TargetContact> gmail, IReadOnlyDictionary<string, LinkState> links)
     {
+        // Fill in links that are missing entirely, or that predate the Gmail fingerprint.
         var missing = gmail
-            .Where(t => t.IsManaged && t.ManagedHash is not null && !links.ContainsKey(t.ManagedSourceId!))
+            .Where(t => t.IsManaged && t.ManagedHash is not null)
+            .Where(t => !links.TryGetValue(t.ManagedSourceId!, out var l) || (l.GmailHash is null && l.ResourceName == t.ResourceName))
             .GroupBy(t => t.ManagedSourceId!)
             .Select(g => g.First())
-            .Select(t => new LinkState(t.ManagedSourceId!, t.ResourceName, t.ManagedHash!, t.Etag, DateTimeOffset.UtcNow))
+            .Select(t => new LinkState(t.ManagedSourceId!, t.ResourceName, t.ManagedHash!, ContentHasher.Compute(t.Data), DateTimeOffset.UtcNow))
             .ToList();
         if (missing.Count > 0)
         {
-            log.LogInformation("Rebuilt {Count} missing state links from Gmail markers", missing.Count);
+            log.LogInformation("Rebuilt {Count} state links from Gmail markers", missing.Count);
             state.UpsertLinks(missing);
         }
     }
@@ -207,7 +209,7 @@ public sealed class SyncEngine(
     }
 
     private static LinkState ToLink(TargetContact t) =>
-        new(t.ManagedSourceId!, t.ResourceName, t.ManagedHash ?? "", t.Etag, DateTimeOffset.UtcNow);
+        new(t.ManagedSourceId!, t.ResourceName, t.ManagedHash ?? "", ContentHasher.Compute(t.Data), DateTimeOffset.UtcNow);
 
     private List<string> LoadOwnedLabels()
     {
