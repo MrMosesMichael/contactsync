@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>contactsync</AssemblyName>
+    <RootNamespace>ContactSync.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ContactSync.Core\ContactSync.Core.csproj" />
+    <ProjectReference Include="..\ContactSync.Storage\ContactSync.Storage.csproj" />
+    <ProjectReference Include="..\ContactSync.Microsoft\ContactSync.Microsoft.csproj" />
+    <ProjectReference Include="..\ContactSync.Google\ContactSync.Google.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" />
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Serilog.Sinks.File" />
+    <PackageReference Include="Serilog.Sinks.Console" />
+    <PackageReference Include="Serilog.Extensions.Logging" />
+  </ItemGroup>
+</Project>

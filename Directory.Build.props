@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Dev Macs may only have a newer runtime; shipped builds are self-contained so this has no effect there. -->
+    <RollForward>Major</RollForward>
+    <Version>0.1.0</Version>
+    <Company>ContactSync</Company>
+    <Product>ContactSync</Product>
+  </PropertyGroup>
+</Project>

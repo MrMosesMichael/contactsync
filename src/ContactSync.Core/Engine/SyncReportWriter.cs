@@ -1,0 +1,39 @@
+using System.Text;
+using ContactSync.Core.Model;
+using ContactSync.Core.Planning;
+
+namespace ContactSync.Core.Engine;
+
+/// <summary>Human-readable plan report (opens in Excel). Used to approve the first sync and to explain held runs.</summary>
+public static class SyncReportWriter
+{
+    public static void WriteCsv(SyncPlan plan, string path)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("Action,Reason,Name,Company,Emails,Phones,Labels");
+        foreach (var c in plan.Creates) Row(sb, "Create", "New in Outlook", c.Desired);
+        foreach (var u in plan.Updates) Row(sb, "Update", u.Reason == UpdateReason.EditedInGmail ? "Edited in Gmail; Outlook wins" : "Changed in Outlook", u.Desired);
+        foreach (var d in plan.Deletes) Row(sb, "Delete", d.Reason == DeleteReason.RemovedFromOutlook ? "Removed from Outlook" : "Duplicate synced copy", d.Existing.Data);
+        sb.AppendLine();
+        sb.AppendLine($"# Summary,{Csv(plan.Summary)}");
+        if (plan.HoldReason is not null) sb.AppendLine($"# HELD,{Csv(plan.HoldReason)}");
+        foreach (var w in plan.Warnings) sb.AppendLine($"# Warning,{Csv(w)}");
+        // UTF-8 with BOM so Excel on Windows reads accented names correctly.
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+    }
+
+    private static void Row(StringBuilder sb, string action, string reason, Contact c) =>
+        sb.AppendLine(string.Join(',',
+            Csv(action), Csv(reason), Csv(c.BestName), Csv(c.Company),
+            Csv(string.Join("; ", c.Emails.Select(e => e.Address))),
+            Csv(string.Join("; ", c.Phones.Select(p => p.Number))),
+            Csv(string.Join("; ", c.Labels))));
+
+    internal static string Csv(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        // Neutralize spreadsheet formula injection from contact data.
+        if (s[0] is '=' or '+' or '-' or '@') s = "'" + s;
+        return s.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
+    }
+}

@@ -1,0 +1,227 @@
+﻿using System.CommandLine;
+using System.Text.Json;
+using ContactSync.Cli;
+using ContactSync.Core.Engine;
+using ContactSync.Core.Infrastructure;
+
+// Exit codes, for scripting and Task Scheduler.
+const int Ok = 0, Failed = 1, NeedsReconnect = 2, NeedsAttention = 3, WrongAccount = 4, NotConfigured = 5;
+
+var verbose = new Option<bool>("--verbose", "-v") { Description = "Debug-level logging", Recursive = true };
+
+// ---- configure -------------------------------------------------------------
+var msTenant = new Option<string?>("--ms-tenant") { Description = "Microsoft Entra directory (tenant) ID" };
+var msClient = new Option<string?>("--ms-client") { Description = "Microsoft Entra application (client) ID" };
+var googleClientFile = new Option<FileInfo?>("--google-client-file") { Description = "client_secret_*.json downloaded from Google Cloud (Desktop app client)" };
+var healthcheck = new Option<string?>("--healthcheck-url") { Description = "healthchecks.io ping URL (empty string to clear)" };
+var configure = new Command("configure", "Set account/app IDs and options in settings.json") { msTenant, msClient, googleClientFile, healthcheck };
+configure.SetAction(pr => RunSync(pr, host =>
+{
+    var s = host.Settings;
+    if (pr.GetValue(msTenant) is { } t) s.Microsoft.TenantId = t.Trim();
+    if (pr.GetValue(msClient) is { } c) s.Microsoft.ClientId = c.Trim();
+    if (pr.GetValue(googleClientFile) is { } f)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(f.FullName));
+        var node = doc.RootElement.TryGetProperty("installed", out var installed) ? installed
+            : throw new NotConfiguredException("That file isn't a Desktop-app OAuth client (no \"installed\" section). Create the client with type 'Desktop app'.");
+        s.Google.ClientId = node.GetProperty("client_id").GetString();
+        s.Google.ClientSecret = node.GetProperty("client_secret").GetString();
+    }
+    if (pr.GetValue(healthcheck) is { } h) s.HealthcheckUrl = string.IsNullOrWhiteSpace(h) ? null : h.Trim();
+    host.SaveSettings();
+    Console.WriteLine($"Settings saved to {host.Paths.SettingsFile}");
+    Console.WriteLine($"  Microsoft: {(s.Microsoft.IsConfigured ? "configured" : "NOT configured")}");
+    Console.WriteLine($"  Google:    {(s.Google.IsConfigured ? "configured" : "NOT configured")}");
+    return Task.FromResult(Ok);
+}));
+
+// ---- login / logout --------------------------------------------------------
+var deviceCode = new Option<bool>("--device-code") { Description = "Microsoft only: sign in by entering a code at microsoft.com/devicelogin" };
+var loginAccount = new Argument<string>("account") { Description = "microsoft or google" };
+loginAccount.AcceptOnlyFromAmong("microsoft", "google");
+var login = new Command("login", "Sign in to Microsoft 365 or Google (opens a browser)") { loginAccount, deviceCode };
+login.SetAction(pr => Run(pr, async (host, ct) =>
+{
+    if (pr.GetValue(loginAccount) == "microsoft")
+    {
+        var auth = await host.MicrosoftAuthAsync();
+        var result = pr.GetValue(deviceCode)
+            ? await auth.SignInWithDeviceCodeAsync(Console.WriteLine, ct)
+            : await auth.SignInInteractiveAsync(ct);
+        Console.WriteLine($"Microsoft: signed in as {result.Account.Username}");
+    }
+    else
+    {
+        var credential = await host.GoogleAuth().SignInInteractiveAsync(ct);
+        var account = await ContactSync.Google.GoogleAuth.GetAccountAsync(credential, ct);
+        Console.WriteLine($"Google: signed in as {account.DisplayName}");
+    }
+    return Ok;
+}));
+
+var logoutAccount = new Argument<string>("account") { Description = "microsoft or google" };
+logoutAccount.AcceptOnlyFromAmong("microsoft", "google");
+var logout = new Command("logout", "Forget the stored sign-in for an account") { logoutAccount };
+logout.SetAction(pr => Run(pr, async (host, ct) =>
+{
+    if (pr.GetValue(logoutAccount) == "microsoft") await (await host.MicrosoftAuthAsync()).SignOutAsync();
+    else await host.GoogleAuth().SignOutAsync(ct);
+    Console.WriteLine("Signed out.");
+    return Ok;
+}));
+
+// ---- whoami ----------------------------------------------------------------
+var whoami = new Command("whoami", "Show which accounts are signed in (no browser)");
+whoami.SetAction(pr => Run(pr, async (host, ct) =>
+{
+    var code = Ok;
+    try
+    {
+        var ms = await (await host.SourceAsync()).GetAccountAsync(ct);
+        Console.WriteLine($"Microsoft: {ms.DisplayName}");
+    }
+    catch (Exception ex) when (ex is ReconnectRequiredException or NotConfiguredException)
+    {
+        Console.WriteLine($"Microsoft: {ex.Message}");
+        code = NeedsReconnect;
+    }
+    try
+    {
+        var g = await host.Target().GetAccountAsync(ct);
+        Console.WriteLine($"Google:    {g.DisplayName}");
+    }
+    catch (Exception ex) when (ex is ReconnectRequiredException or NotConfiguredException)
+    {
+        Console.WriteLine($"Google:    {ex.Message}");
+        code = NeedsReconnect;
+    }
+    Console.WriteLine($"Bound to:  Microsoft={host.State.GetValue(StateKeys.MicrosoftAccountName) ?? "(not yet)"}, Google={host.State.GetValue(StateKeys.GoogleAccountName) ?? "(not yet)"}");
+    return code;
+}));
+
+// ---- sync ------------------------------------------------------------------
+var apply = new Option<bool>("--apply") { Description = "Actually write to Gmail (default is a dry run that only writes a report)" };
+var approveFirst = new Option<bool>("--approve-first-sync") { Description = "Confirm you've reviewed the first-sync report" };
+var allowDeletes = new Option<bool>("--allow-large-deletes") { Description = "Override the safety hold on unusually many deletions (a backup is taken first)" };
+var sync = new Command("sync", "Sync Outlook contacts to Gmail (dry run unless --apply)") { apply, approveFirst, allowDeletes };
+sync.SetAction(pr => Run(pr, async (host, ct) =>
+{
+    var engine = await host.EngineAsync();
+    var request = new SyncRequest(
+        pr.GetValue(apply) ? SyncMode.Apply : SyncMode.DryRun,
+        AllowLargeDeletes: pr.GetValue(allowDeletes),
+        ApproveFirstSync: pr.GetValue(approveFirst));
+    var result = await engine.RunAsync(request, ct);
+
+    Console.WriteLine();
+    Console.WriteLine($"Outcome: {result.Outcome} in {result.Duration.TotalSeconds:0.0}s");
+    Console.WriteLine($"Plan:    {result.Plan.Summary}");
+    if (result.ReportPath is not null) Console.WriteLine($"Report:  {result.ReportPath}");
+    foreach (var b in result.BackupFiles) Console.WriteLine($"Backup:  {b}");
+    if (result.Outcome == SyncOutcome.NeedsFirstSyncApproval)
+        Console.WriteLine("Review the report, then run: contactsync sync --apply --approve-first-sync");
+    return result.Outcome is SyncOutcome.Held or SyncOutcome.NeedsFirstSyncApproval ? NeedsAttention : Ok;
+}));
+
+// ---- backup / status / unbind ----------------------------------------------
+var backup = new Command("backup", "Back up all Gmail contacts now (JSON + vCard)");
+backup.SetAction(pr => Run(pr, async (host, ct) =>
+{
+    var files = await (await host.EngineAsync()).BackupNowAsync(ct);
+    foreach (var f in files) Console.WriteLine(f);
+    return Ok;
+}));
+
+var status = new Command("status", "Show recent sync runs");
+status.SetAction(pr => RunSync(pr, host =>
+{
+    Console.WriteLine($"Data folder: {host.Paths.Root}");
+    Console.WriteLine($"Last success: {host.State.GetValue(StateKeys.LastSuccessUtc) ?? "never"}");
+    Console.WriteLine($"Last backup:  {host.State.GetValue(StateKeys.LastBackupUtc) ?? "never"}");
+    Console.WriteLine($"Synced links: {host.State.GetLinks().Count}");
+    Console.WriteLine();
+    foreach (var r in host.State.GetRecentRuns(15))
+        Console.WriteLine($"#{r.Id,-5} {r.StartedUtc.ToLocalTime():yyyy-MM-dd HH:mm} {r.Mode,-7} {r.Outcome ?? "(running)",-22} {r.Summary}");
+    return Task.FromResult(Ok);
+}));
+
+var inspectOutlook = new Command("inspect-outlook", "Read-only: list Outlook contact folders and counts (no Google needed)");
+inspectOutlook.SetAction(pr => Run(pr, async (host, ct) =>
+{
+    var source = await host.SourceAsync();
+    var account = await source.GetAccountAsync(ct);
+    var contacts = await source.ReadAllAsync(ct);
+    Console.WriteLine();
+    Console.WriteLine($"Account: {account.DisplayName}");
+    Console.WriteLine($"{contacts.Count} contacts in scope:");
+    foreach (var g in contacts.GroupBy(c => c.FolderPath ?? "(default Contacts)").OrderBy(g => g.Key))
+        Console.WriteLine($"  {g.Count(),5}  {g.Key}");
+    Console.WriteLine();
+    Console.WriteLine($"  with email:    {contacts.Count(c => c.Emails.Count > 0)}");
+    Console.WriteLine($"  with phone:    {contacts.Count(c => c.Phones.Count > 0)}");
+    Console.WriteLine($"  with birthday: {contacts.Count(c => c.Birthday is not null)}");
+    Console.WriteLine($"  categories:    {string.Join(", ", contacts.SelectMany(c => c.Categories).Distinct(StringComparer.OrdinalIgnoreCase).DefaultIfEmpty("(none)"))}");
+    return Ok;
+}));
+
+var yes = new Option<bool>("--yes") { Description = "Confirm" };
+var unbind = new Command("unbind", "Forget which Microsoft/Google accounts this install is tied to (after a deliberate account change)") { yes };
+unbind.SetAction(pr => Run(pr, async (host, ct) =>
+{
+    if (!pr.GetValue(yes))
+    {
+        Console.WriteLine("This resets account binding and first-sync approval. Re-run with --yes to confirm.");
+        return NeedsAttention;
+    }
+    (await host.EngineAsync()).UnbindAccounts();
+    Console.WriteLine("Account binding cleared. The next sync will need --approve-first-sync again.");
+    return Ok;
+}));
+
+var root = new RootCommand("ContactSync: one-way Outlook (Microsoft 365) → Gmail contact sync. Admin/developer tool.")
+{
+    verbose, configure, login, logout, whoami, inspectOutlook, sync, backup, status, unbind,
+};
+return await root.Parse(args).InvokeAsync();
+
+// ---- shared error handling --------------------------------------------------
+Task<int> RunSync(ParseResult pr, Func<AppHost, Task<int>> action) => Run(pr, (h, _) => action(h));
+
+async Task<int> Run(ParseResult pr, Func<AppHost, CancellationToken, Task<int>> action)
+{
+    using var host = AppHost.Create(pr.GetValue(verbose));
+    using var cts = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+    var log = host.Loggers.CreateLogger("cli");
+    try
+    {
+        return await action(host, cts.Token);
+    }
+    catch (ReconnectRequiredException ex)
+    {
+        Console.Error.WriteLine($"{ex.Account}: {ex.Message}  →  run: contactsync login {ex.Account.ToString().ToLowerInvariant()}");
+        return NeedsReconnect;
+    }
+    catch (AccountMismatchException ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        Console.Error.WriteLine("If this change is intentional, run: contactsync unbind --yes");
+        return WrongAccount;
+    }
+    catch (NotConfiguredException ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        return NotConfigured;
+    }
+    catch (OperationCanceledException)
+    {
+        Console.Error.WriteLine("Cancelled.");
+        return Failed;
+    }
+    catch (Exception ex)
+    {
+        Microsoft.Extensions.Logging.LoggerExtensions.LogError(log, ex, "Command failed");
+        return Failed;
+    }
+}

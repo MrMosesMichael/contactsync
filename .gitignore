@@ -1,0 +1,16 @@
+bin/
+obj/
+artifacts/
+publish/
+*.user
+.vs/
+.idea/
+.vscode/
+TestResults/
+.DS_Store
+# Never commit OAuth client files, tokens, or local data
+google_client_secret*.json
+client_secret*.json
+*.token
+*.db
+*.db-*

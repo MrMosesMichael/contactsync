@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ContactSync.Cli/ContactSync.Cli.csproj" />
+    <Project Path="src/ContactSync.Core/ContactSync.Core.csproj" />
+    <Project Path="src/ContactSync.Google/ContactSync.Google.csproj" />
+    <Project Path="src/ContactSync.Microsoft/ContactSync.Microsoft.csproj" />
+    <Project Path="src/ContactSync.Storage/ContactSync.Storage.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ContactSync.Tests/ContactSync.Tests.csproj" />
+  </Folder>
+</Solution>

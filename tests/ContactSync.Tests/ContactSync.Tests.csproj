@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ContactSync.Core\ContactSync.Core.csproj" />
+    <ProjectReference Include="..\..\src\ContactSync.Storage\ContactSync.Storage.csproj" />
+    <ProjectReference Include="..\..\src\ContactSync.Microsoft\ContactSync.Microsoft.csproj" />
+    <ProjectReference Include="..\..\src\ContactSync.Google\ContactSync.Google.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>
