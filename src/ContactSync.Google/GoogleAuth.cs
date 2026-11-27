@@ -30,7 +30,7 @@ public sealed class GoogleAuth
     public GoogleAuth(GoogleSettings settings, ISecretStore secrets, ILogger log)
     {
         if (!settings.IsConfigured)
-            throw new NotConfiguredException("Google OAuth client isn't configured. Run: contactsync configure --google-client-file <downloaded client_secret.json>");
+            throw new NotConfiguredException("Google app registration isn't set up yet (ContactSync window → Advanced, or: contactsync-cli configure --google-client-file <client_secret.json>).");
         _secrets = new ClientSecrets { ClientId = settings.ClientId, ClientSecret = settings.ClientSecret };
         _store = new SecretStoreDataStore(secrets);
         _log = log;
@@ -68,9 +68,11 @@ public sealed class GoogleAuth
     }
 
     /// <summary>Opens the browser for Google sign-in. Always shows the account picker and consent, so a refresh token is issued.</summary>
+    /// <remarks>The new token is written under a temporary key and only replaces the current one once
+    /// sign-in fully succeeds, so a cancelled or failed attempt leaves the existing connection working.</remarks>
     public async Task<UserCredential> SignInInteractiveAsync(CancellationToken ct)
     {
-        await _store.DeleteAsync<TokenResponse>(UserKey).ConfigureAwait(false);
+        var pendingKey = "pending-" + Guid.NewGuid().ToString("N");
         var flow = new GoogleAuthorizationCodeFlow(new GoogleAuthorizationCodeFlow.Initializer
         {
             ClientSecrets = _secrets,
@@ -78,23 +80,23 @@ public sealed class GoogleAuth
             DataStore = _store,
             Prompt = "consent select_account",
         });
-        var credential = await new AuthorizationCodeInstalledApp(flow, new LocalServerCodeReceiver())
-            .AuthorizeAsync(UserKey, ct)
-            .ConfigureAwait(false);
-
         try
         {
-            EnsureContactsScope(credential.Token);
-        }
-        catch
-        {
-            await _store.DeleteAsync<TokenResponse>(UserKey).ConfigureAwait(false);
-            throw;
-        }
+            var pending = await new AuthorizationCodeInstalledApp(flow, new LocalServerCodeReceiver())
+                .AuthorizeAsync(pendingKey, ct)
+                .ConfigureAwait(false);
+            EnsureContactsScope(pending.Token);
 
-        var account = await GetAccountAsync(credential, ct).ConfigureAwait(false);
-        _log.LogInformation("Signed in to Google as {Email}", account.DisplayName);
-        return credential;
+            await _store.StoreAsync(UserKey, pending.Token).ConfigureAwait(false);
+            var credential = new UserCredential(_silentFlow, UserKey, pending.Token);
+            var account = await GetAccountAsync(credential, ct).ConfigureAwait(false);
+            _log.LogInformation("Signed in to Google as {Email}", account.DisplayName);
+            return credential;
+        }
+        finally
+        {
+            await _store.DeleteAsync<TokenResponse>(pendingKey).ConfigureAwait(false);
+        }
     }
 
     public async Task SignOutAsync(CancellationToken ct)

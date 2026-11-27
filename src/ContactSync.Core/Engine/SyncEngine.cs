@@ -148,7 +148,7 @@ public sealed class SyncEngine(
     }
 
     /// <summary>Forget which accounts this install is bound to (after a deliberate account change).</summary>
-    public void UnbindAccounts()
+    public static void UnbindAccounts(ISyncStateStore state)
     {
         foreach (var key in new[] { StateKeys.GoogleAccountId, StateKeys.GoogleAccountName, StateKeys.MicrosoftAccountId, StateKeys.MicrosoftAccountName })
             state.SetValue(key, null);

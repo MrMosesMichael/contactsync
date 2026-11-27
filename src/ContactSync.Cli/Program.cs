@@ -1,6 +1,6 @@
 ﻿using System.CommandLine;
 using System.Text.Json;
-using ContactSync.Cli;
+using ContactSync.Hosting;
 using ContactSync.Core.Engine;
 using ContactSync.Core.Infrastructure;
 
@@ -108,7 +108,7 @@ var fromFile = new Option<FileInfo?>("--from-file") { Description = "TESTING ONL
 var sync = new Command("sync", "Sync Outlook contacts to Gmail (dry run unless --apply)") { apply, approveFirst, allowDeletes, fromFile };
 sync.SetAction(pr => Run(pr, async (host, ct) =>
 {
-    var engine = await host.EngineAsync(pr.GetValue(fromFile)?.FullName);
+    var engine = await host.EngineAsync(pr.GetValue(fromFile) is { } file ? new JsonFileContactSource(file.FullName) : null);
     var request = new SyncRequest(
         pr.GetValue(apply) ? SyncMode.Apply : SyncMode.DryRun,
         AllowLargeDeletes: pr.GetValue(allowDeletes),
@@ -121,7 +121,7 @@ sync.SetAction(pr => Run(pr, async (host, ct) =>
     if (result.ReportPath is not null) Console.WriteLine($"Report:  {result.ReportPath}");
     foreach (var b in result.BackupFiles) Console.WriteLine($"Backup:  {b}");
     if (result.Outcome == SyncOutcome.NeedsFirstSyncApproval)
-        Console.WriteLine("Review the report, then run: contactsync sync --apply --approve-first-sync");
+        Console.WriteLine("Review the report, then run: contactsync-cli sync --apply --approve-first-sync");
     return result.Outcome is SyncOutcome.Held or SyncOutcome.NeedsFirstSyncApproval ? NeedsAttention : Ok;
 }));
 
@@ -168,16 +168,16 @@ inspectOutlook.SetAction(pr => Run(pr, async (host, ct) =>
 
 var yes = new Option<bool>("--yes") { Description = "Confirm" };
 var unbind = new Command("unbind", "Forget which Microsoft/Google accounts this install is tied to (after a deliberate account change)") { yes };
-unbind.SetAction(pr => Run(pr, async (host, ct) =>
+unbind.SetAction(pr => RunSync(pr, host =>
 {
     if (!pr.GetValue(yes))
     {
         Console.WriteLine("This resets account binding and first-sync approval. Re-run with --yes to confirm.");
-        return NeedsAttention;
+        return Task.FromResult(NeedsAttention);
     }
-    (await host.EngineAsync()).UnbindAccounts();
+    SyncEngine.UnbindAccounts(host.State);
     Console.WriteLine("Account binding cleared. The next sync will need --approve-first-sync again.");
-    return Ok;
+    return Task.FromResult(Ok);
 }));
 
 var root = new RootCommand("ContactSync: one-way Outlook (Microsoft 365) → Gmail contact sync. Admin/developer tool.")
@@ -191,7 +191,7 @@ Task<int> RunSync(ParseResult pr, Func<AppHost, Task<int>> action) => Run(pr, (h
 
 async Task<int> Run(ParseResult pr, Func<AppHost, CancellationToken, Task<int>> action)
 {
-    using var host = AppHost.Create(pr.GetValue(verbose));
+    using var host = AppHost.Create(new AppHostOptions { Verbose = pr.GetValue(verbose) });
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
     var log = host.Loggers.CreateLogger("cli");
@@ -201,13 +201,13 @@ async Task<int> Run(ParseResult pr, Func<AppHost, CancellationToken, Task<int>> 
     }
     catch (ReconnectRequiredException ex)
     {
-        Console.Error.WriteLine($"{ex.Account}: {ex.Message}  →  run: contactsync login {ex.Account.ToString().ToLowerInvariant()}");
+        Console.Error.WriteLine($"{ex.Account}: {ex.Message}  →  run: contactsync-cli login {ex.Account.ToString().ToLowerInvariant()}");
         return NeedsReconnect;
     }
     catch (AccountMismatchException ex)
     {
         Console.Error.WriteLine(ex.Message);
-        Console.Error.WriteLine("If this change is intentional, run: contactsync unbind --yes");
+        Console.Error.WriteLine("If this change is intentional, run: contactsync-cli unbind --yes");
         return WrongAccount;
     }
     catch (NotConfiguredException ex)

@@ -3,13 +3,13 @@ using System.Text.Json.Serialization;
 using ContactSync.Core.Abstractions;
 using ContactSync.Core.Model;
 
-namespace ContactSync.Cli;
+namespace ContactSync.Hosting;
 
 /// <summary>
 /// Developer/test source: reads contacts from a JSON file instead of Outlook, so the Gmail write path
-/// can be exercised against a test account without Microsoft access. Not used by the tray app.
+/// can be exercised against a test account without Microsoft access. Enabled in the tray app only via the CONTACTSYNC_TEST_SOURCE environment variable.
 /// </summary>
-internal sealed class JsonFileContactSource(string path) : IContactSource
+public sealed class JsonFileContactSource(string path) : IContactSource
 {
     private static readonly JsonSerializerOptions Options = new()
     {

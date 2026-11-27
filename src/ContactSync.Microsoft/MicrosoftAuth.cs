@@ -30,7 +30,7 @@ public sealed class MicrosoftAuth
     public static async Task<MicrosoftAuth> CreateAsync(MicrosoftSettings settings, AppPaths paths, ILogger log, Func<IntPtr>? parentWindow = null)
     {
         if (!settings.IsConfigured)
-            throw new NotConfiguredException("Microsoft tenant ID and client ID aren't configured. Run: contactsync configure --ms-tenant <id> --ms-client <id>");
+            throw new NotConfiguredException("Microsoft app registration isn't set up yet (ContactSync window → Advanced, or: contactsync-cli configure --ms-tenant <id> --ms-client <id>).");
 
         var builder = PublicClientApplicationBuilder
             .Create(settings.ClientId)

@@ -13,6 +13,7 @@
     <ProjectReference Include="..\..\src\ContactSync.Storage\ContactSync.Storage.csproj" />
     <ProjectReference Include="..\..\src\ContactSync.Microsoft\ContactSync.Microsoft.csproj" />
     <ProjectReference Include="..\..\src\ContactSync.Google\ContactSync.Google.csproj" />
+    <ProjectReference Include="..\..\src\ContactSync.Hosting\ContactSync.Hosting.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
