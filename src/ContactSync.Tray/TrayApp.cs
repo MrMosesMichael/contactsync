@@ -34,6 +34,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private MainWindow? _main;
     private Attention _notifiedAttention = Attention.None;
+    private long _lastAttentionBalloonTicks;
 
     public AppHost Host { get; }
     public SyncCoordinator Sync { get; }
@@ -145,7 +146,13 @@ internal sealed class TrayApp : ApplicationContext
             return;
         }
         if (status.IsRunning || status.Attention == _notifiedAttention) return;
+        ShowAttentionBalloon(status);
+    }
+
+    private void ShowAttentionBalloon(SyncStatus status)
+    {
         _notifiedAttention = status.Attention;
+        _lastAttentionBalloonTicks = Environment.TickCount64;
         _icon.ShowBalloonTip(15_000, status.Headline, (status.Detail is { Length: > 0 } d ? Shorten(d, 180) + "\n" : "") + "Click here to fix it.",
             status.Level == StatusLevel.Error ? ToolTipIcon.Error : ToolTipIcon.Warning);
     }
@@ -209,7 +216,13 @@ internal sealed class TrayApp : ApplicationContext
                 p.HasChanges ? $"Added {p.Creates.Count}, updated {p.Updates.Count}, removed {p.Deletes.Count}." : "Everything was already up to date.",
                 ToolTipIcon.Info);
         }
-        else if (report.Error is { } ex && Sync.Status.Attention == Attention.None)
+        else if (Sync.Status is { Attention: not Attention.None } status)
+        {
+            // Someone who clicked "Sync now" gets told why it didn't work, even if they were already
+            // notified about this problem earlier (unless that notification went up just now for this run).
+            if (Environment.TickCount64 - _lastAttentionBalloonTicks > 5_000) ShowAttentionBalloon(status);
+        }
+        else if (report.Error is { } ex)
         {
             // Below the alert threshold the scheduler stays quiet, but someone who clicked "Sync now" wants to know.
             _icon.ShowBalloonTip(10_000, "Sync didn't finish", Shorten(ex.Message, 200) + "\nIt will try again automatically.", ToolTipIcon.Warning);
