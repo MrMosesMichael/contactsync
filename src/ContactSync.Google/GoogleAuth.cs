@@ -80,9 +80,10 @@ public sealed class GoogleAuth
             DataStore = _store,
             Prompt = "consent select_account",
         });
+        using var receiver = new LoopbackCodeReceiver();
         try
         {
-            var pending = await new AuthorizationCodeInstalledApp(flow, new LocalServerCodeReceiver())
+            var pending = await new AuthorizationCodeInstalledApp(flow, receiver)
                 .AuthorizeAsync(pendingKey, ct)
                 .ConfigureAwait(false);
             EnsureContactsScope(pending.Token);

@@ -9,6 +9,8 @@ namespace ContactSync.Tray;
 /// <summary>Connect / reconnect / sign out, with the "that's a different account" check.</summary>
 internal sealed class AccountActions(AppHost host, SyncCoordinator sync, ILogger log)
 {
+    private static readonly TimeSpan SignInTimeout = TimeSpan.FromMinutes(5);
+
     public static string Name(AccountKind kind) => kind == AccountKind.Microsoft ? "Microsoft 365" : "Google";
 
     /// <summary>Signs in interactively. Returns true if the account is connected and usable for sync.</summary>
@@ -25,12 +27,20 @@ internal sealed class AccountActions(AppHost host, SyncCoordinator sync, ILogger
         {
             var message = kind == AccountKind.Microsoft
                 ? "Signing in to Microsoft 365…\n\nFinish signing in in the window that opens."
-                : "Signing in to Google…\n\nFinish signing in in your web browser, then come back here.\nPick the Google account your phone uses and leave the contacts permission ticked.";
-            account = await BusyDialog.RunAsync(owner, message, ct => SignInAsync(kind, ct));
+                : "Signing in to Google…\n\nFinish signing in in your web browser, then come back here.\n" +
+                  "Pick the Google account your phone uses and leave the contacts permission ticked.\n\n" +
+                  "Changed your mind or closed the browser? Click Cancel.";
+            account = await BusyDialog.RunAsync(owner, message, ct => SignInAsync(kind, ct), SignInTimeout);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
-            log.LogInformation("{Kind} sign-in cancelled", kind);
+            log.LogInformation("{Kind} sign-in cancelled: {Reason}", kind, ex.Message);
+            return false;
+        }
+        catch (TimeoutException)
+        {
+            log.LogInformation("{Kind} sign-in timed out", kind);
+            Dialogs.Info(owner, $"Sign-in to {Name(kind)} wasn't finished within {SignInTimeout.TotalMinutes:0} minutes, so ContactSync stopped waiting.\n\nNothing was changed. Try connecting again when you're ready.");
             return false;
         }
         catch (Exception ex)

@@ -63,6 +63,7 @@ internal sealed class WrapLabel : Label
 internal sealed class BusyDialog : Form
 {
     private readonly CancellationTokenSource _cts;
+    private bool _userCancelled;
 
     private BusyDialog(string message, TimeSpan timeout)
     {
@@ -88,7 +89,11 @@ internal sealed class BusyDialog : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (DialogResult != DialogResult.OK) _cts.Cancel();
+        if (DialogResult != DialogResult.OK)
+        {
+            _userCancelled = true;
+            _cts.Cancel();
+        }
         base.OnFormClosing(e);
     }
 
@@ -98,12 +103,15 @@ internal sealed class BusyDialog : Form
         base.Dispose(disposing);
     }
 
-    /// <summary>Runs <paramref name="work"/> behind a modal busy dialog. Throws <see cref="OperationCanceledException"/> if the user cancels.</summary>
+    /// <summary>Runs <paramref name="work"/> behind a modal busy dialog. Throws <see cref="OperationCanceledException"/> if the user
+    /// cancels, or <see cref="TimeoutException"/> if <paramref name="timeout"/> (default 10 minutes) runs out first.</summary>
     public static async Task<T> RunAsync<T>(IWin32Window? owner, string message, Func<CancellationToken, Task<T>> work, TimeSpan? timeout = null)
     {
         Task<T>? task = null;
         var previousOwner = UiOwner.Handle;
-        using (var dialog = new BusyDialog(message, timeout ?? TimeSpan.FromMinutes(10)))
+        var limit = timeout ?? TimeSpan.FromMinutes(10);
+        bool timedOut;
+        using (var dialog = new BusyDialog(message, limit))
         {
             if (owner is null) dialog.TopMost = true;
             dialog.Shown += async (_, _) =>
@@ -127,7 +135,18 @@ internal sealed class BusyDialog : Form
                 _ = task?.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
                 throw new OperationCanceledException("Cancelled by the user.");
             }
+            // The work ended because our timer cancelled it (not the user, and not the work cancelling itself).
+            timedOut = dialog._cts.IsCancellationRequested && !dialog._userCancelled;
         }
-        return await task;
+        try
+        {
+            return await task;
+        }
+        catch (OperationCanceledException) when (timedOut)
+        {
+            throw new TimeoutException($"Stopped waiting after {Minutes(limit)}.");
+        }
     }
+
+    private static string Minutes(TimeSpan t) => t.TotalMinutes >= 2 ? $"{t.TotalMinutes:0} minutes" : $"{t.TotalSeconds:0} seconds";
 }
