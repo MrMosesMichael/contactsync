@@ -1,5 +1,7 @@
+using ContactSync.Core.Infrastructure;
 using ContactSync.Hosting;
 using Microsoft.Extensions.Logging;
+using Velopack;
 
 namespace ContactSync.Tray;
 
@@ -12,6 +14,14 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // Must run first: handles Setup/uninstall/update hooks (and exits for those), and installs an
+        // already-downloaded update on start, unless the user turned automatic updates off.
+        VelopackApp.Build()
+            .SetAutoApplyOnStartup(AutoUpdateEnabled())
+            .OnAfterInstallFastCallback(_ => TrySetAutostart(true))
+            .OnBeforeUninstallFastCallback(_ => TrySetAutostart(false))
+            .Run();
+
         var background = args.Any(a => string.Equals(a, "--background", StringComparison.OrdinalIgnoreCase));
 
         // One tray icon per Windows user. Launching again just opens the existing instance's window.
@@ -64,6 +74,18 @@ internal static class Program
             log.LogInformation("ContactSync exiting");
         }
         return 0;
+    }
+
+    private static bool AutoUpdateEnabled()
+    {
+        try { return AppSettings.Load(AppPaths.Default().SettingsFile).AutoUpdateEnabled; }
+        catch { return true; } // unreadable settings: the app reports that itself in a moment
+    }
+
+    private static void TrySetAutostart(bool enabled)
+    {
+        try { Autostart.Set(enabled); }
+        catch { /* best effort: the app turns autostart on again at first start */ }
     }
 }
 

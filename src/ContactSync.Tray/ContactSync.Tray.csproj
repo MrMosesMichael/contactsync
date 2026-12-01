@@ -12,8 +12,14 @@
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <ApplicationDefaultFont>Segoe UI, 9pt</ApplicationDefaultFont>
+    <ApplicationIcon>..\..\build\ContactSync.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Read by AppUpdater; set UpdateFeedUrl in Directory.Build.props or with -p:UpdateFeedUrl=… -->
+    <AssemblyMetadata Include="UpdateFeedUrl" Value="$(UpdateFeedUrl)" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\ContactSync.Hosting\ContactSync.Hosting.csproj" />
+    <PackageReference Include="Velopack" />
   </ItemGroup>
 </Project>

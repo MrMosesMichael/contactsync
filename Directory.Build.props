@@ -10,5 +10,8 @@
     <Version>0.1.0</Version>
     <Company>ContactSync</Company>
     <Product>ContactSync</Product>
+    <!-- Where installed copies look for updates: a GitHub repo URL (its Releases), or a folder or URL holding a
+         Velopack feed. Empty: the build can't update itself. -->
+    <UpdateFeedUrl Condition="'$(UpdateFeedUrl)' == ''">https://github.com/MrMosesMichael/contactsync</UpdateFeedUrl>
   </PropertyGroup>
 </Project>

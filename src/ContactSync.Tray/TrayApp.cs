@@ -33,6 +33,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _resumeItem;
     private readonly ToolStripMenuItem _autoUpdateItem;
     private readonly ToolStripMenuItem _duplicatesItem;
+    private readonly ToolStripMenuItem _installUpdateItem;
 
     private MainWindow? _main;
     private Attention _notifiedAttention = Attention.None;
@@ -43,6 +44,7 @@ internal sealed class TrayApp : ApplicationContext
     public AppHost Host { get; }
     public SyncCoordinator Sync { get; }
     public AccountActions Accounts { get; }
+    public AppUpdater Updater { get; }
     public bool IsTestMode => Host.TestSourceFile is not null;
 
     public TrayApp(AppHost host, EventWaitHandle showEvent, bool background)
@@ -58,6 +60,9 @@ internal sealed class TrayApp : ApplicationContext
         var health = new HealthcheckReporter(() => Host.Settings.HealthcheckUrl, host.Loggers.CreateLogger("Healthcheck"));
         Sync = new SyncCoordinator(host, host.State, () => Host.Settings, health, host.Loggers.CreateLogger("Scheduler"));
         Accounts = new AccountActions(host, Sync, _log);
+        Updater = new AppUpdater(() => Host.Settings.AutoUpdateEnabled, IsBusy, host.Loggers.CreateLogger("Updates"));
+        Updater.Changed += () => Post(() => { ApplyUpdateStatus(); _main?.ShowUpdateStatus(); });
+        Updater.ExitRequested += () => Post(ExitForUpdate);
 
         // ---- menu ----
         _headlineItem = new ToolStripMenuItem { Enabled = false };
@@ -88,6 +93,7 @@ internal sealed class TrayApp : ApplicationContext
 
         _autoUpdateItem = new ToolStripMenuItem("Automatic updates") { CheckOnClick = true, Checked = host.Settings.AutoUpdateEnabled };
         _autoUpdateItem.CheckedChanged += (_, _) => SetAutoUpdate(_autoUpdateItem.Checked);
+        _installUpdateItem = new ToolStripMenuItem("Restart to install the update", null, (_, _) => Updater.InstallAndRestart(background: false)) { Visible = false };
 
         var menu = new ContextMenuStrip();
         menu.Items.AddRange(
@@ -96,6 +102,7 @@ internal sealed class TrayApp : ApplicationContext
             new ToolStripSeparator(),
             openItem, _syncNowItem, _duplicatesItem, pauseMenu, reconnectMenu,
             new ToolStripSeparator(),
+            _installUpdateItem,
             _autoUpdateItem,
             new ToolStripMenuItem("Export diagnostics…", null, (_, _) => ExportDiagnostics(null)),
             new ToolStripSeparator(),
@@ -118,11 +125,16 @@ internal sealed class TrayApp : ApplicationContext
         _showWait = ThreadPool.RegisterWaitForSingleObject(showEvent, (_, _) => Post(() => ShowMain()), null, Timeout.Infinite, executeOnlyOnce: false);
 
         _timer = new System.Windows.Forms.Timer { Interval = (int)TickInterval.TotalMilliseconds };
-        _timer.Tick += async (_, _) => await Sync.TickAsync(_shutdown.Token);
+        _timer.Tick += async (_, _) =>
+        {
+            await Sync.TickAsync(_shutdown.Token);
+            await Updater.TickAsync(_shutdown.Token);
+        };
         _timer.Start();
 
         InitializeAutostart();
         ApplyStatus(Sync.Status);
+        ApplyUpdateStatus();
         Greet(background);
     }
 
@@ -161,7 +173,7 @@ internal sealed class TrayApp : ApplicationContext
         {
             Balloon(15_000, $"{count} possible duplicate contact{(count == 1 ? "" : "s")}",
                 "Some Gmail contacts look like the same people as Outlook contacts. Click here to review them, so your phone shows each person once.",
-                ToolTipIcon.Info);
+                ToolTipIcon.Info, aboutDuplicates: true);
         }
         _notifiedDuplicates = count;
     }
@@ -440,6 +452,24 @@ internal sealed class TrayApp : ApplicationContext
         _autoUpdateItem.Checked = enabled;
         _main?.RefreshSettings();
         _log.LogInformation("Automatic updates turned {State}", enabled ? "on" : "off");
+    }
+
+    private void ApplyUpdateStatus()
+    {
+        var pending = Updater.Pending;
+        _installUpdateItem.Visible = pending is not null;
+        if (pending is not null) _installUpdateItem.Text = $"Restart to install version {pending.Version}";
+    }
+
+    /// <summary>Installing now would interrupt the user: a sync is running or a ContactSync window is open.</summary>
+    private bool IsBusy() =>
+        Sync.Status.IsRunning || Application.OpenForms.Cast<Form>().Any(f => f.Visible && !ReferenceEquals(f, _invoker));
+
+    /// <summary>Velopack's updater is waiting for us to exit. Let a running sync stop cleanly first (it resumes after the restart).</summary>
+    private void ExitForUpdate()
+    {
+        _log.LogInformation("Exiting to install an update");
+        ExitThread();
     }
 
     public MainWindow ShowMain(string? tab = null)

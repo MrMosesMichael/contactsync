@@ -1,0 +1,71 @@
+# Push a tag like v0.2.0 to build, test, package and publish a release. Installed copies with automatic
+# updates on pick it up within a few hours.
+#
+# Releases go to this repository by default. To publish them to a different (e.g. public) repository, set the
+# repository variable RELEASES_REPO (owner/name) and a secret RELEASES_TOKEN that can create releases there
+# (fine-grained token: Contents read/write on that repository).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      RELEASES_REPO: ${{ vars.RELEASES_REPO || github.repository }}
+      RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          # 11 builds the app (global.json); vpk runs on 10.
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Version from tag
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Tag $GITHUB_REF_NAME isn't vX.Y.Z"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "FEED=https://github.com/$RELEASES_REPO" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: dotnet test tests/ContactSync.Tests -c Release
+
+      - name: Publish
+        run: >
+          dotnet publish src/ContactSync.Tray -c Release -r win-x64 --self-contained
+          -p:Version=${{ env.VERSION }} -p:UpdateFeedUrl=${{ env.FEED }} -o publish
+
+      - name: Restore tools
+        run: dotnet tool restore
+
+      - name: Previous release (for small delta updates)
+        continue-on-error: true # the first release has nothing to download
+        run: >
+          dotnet vpk download github --repoUrl ${{ env.FEED }} --token ${{ env.RELEASES_TOKEN }} -o releases
+
+      - name: Package
+        run: >
+          dotnet vpk pack --packId ContactSyncApp --packTitle ContactSync --packAuthors ContactSync
+          --packVersion ${{ env.VERSION }} --runtime win-x64 --packDir publish --mainExe ContactSync.exe
+          --icon build/ContactSync.ico -o releases
+
+      - name: Upload release
+        run: >
+          dotnet vpk upload github --repoUrl ${{ env.FEED }} --token ${{ env.RELEASES_TOKEN }} -o releases
+          --publish --releaseName "ContactSync ${{ env.VERSION }}" --tag v${{ env.VERSION }}

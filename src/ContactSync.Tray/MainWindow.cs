@@ -43,6 +43,8 @@ internal sealed class MainWindow : Form
     private readonly CheckBox _autostart = new() { Text = "Start ContactSync when I sign in to Windows", AutoSize = true };
     private readonly CheckBox _autoUpdate = new() { Text = "Install updates automatically", AutoSize = true };
     private readonly Label _settingsSaved = new() { AutoSize = true, ForeColor = Color.SeaGreen };
+    private readonly Label _updateStatus = new WrapLabel();
+    private readonly Button _checkUpdates = new() { Text = "Check for updates now", AutoSize = true };
     private bool _loadingSettings;
 
     // Advanced
@@ -318,11 +320,16 @@ internal sealed class MainWindow : Form
         layout.Controls.Add(_autoUpdate);
         layout.Controls.Add(new WrapLabel
         {
-            Text = "When automatic updates are on, new versions download in the background and install the next time ContactSync starts. " +
+            Text = "When automatic updates are on, new versions download in the background and install themselves " +
+                   "(a restart of a few seconds) while you're away from the computer, or the next time ContactSync starts. " +
                    "Turn it off to stay on this version.",
             ForeColor = SystemColors.GrayText,
         });
+        _updateStatus.Margin = new Padding(3, 10, 3, 3);
+        layout.Controls.Add(_updateStatus);
+        layout.Controls.Add(_checkUpdates);
         layout.Controls.Add(_settingsSaved);
+        _checkUpdates.Click += async (_, _) => await CheckForUpdatesAsync();
 
         _interval.ValueChanged += (_, _) => SaveSettings(s => s.SyncIntervalMinutes = (int)_interval.Value);
         _autoUpdate.CheckedChanged += (_, _) => { if (!_loadingSettings) _app.SetAutoUpdate(_autoUpdate.Checked); Saved(); };
@@ -335,6 +342,59 @@ internal sealed class MainWindow : Form
         return page;
     }
 
+    public void ShowUpdateStatus()
+    {
+        var u = _app.Updater;
+        _checkUpdates.Enabled = u.CanUpdate;
+        var lines = new List<string> { $"You have version {u.CurrentVersion}." };
+        if (u.UnavailableReason is { } why) lines.Add(why);
+        else if (u.Pending is { } p) lines.Add($"Version {p.Version} is downloaded and installs when you're away from the computer, or choose \"Restart to install\" in the tray menu.");
+        else if (u.LastError is { } err) lines.Add($"The last update check didn't work: {err}");
+        else if (u.LastChecked is { } at) lines.Add($"It's the latest version (checked {at:t}).");
+        _updateStatus.Text = string.Join(" ", lines);
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        var u = _app.Updater;
+        Velopack.UpdateInfo? info;
+        try
+        {
+            info = await BusyDialog.RunAsync(this, "Checking for updates…", ct => u.CheckAsync(ct), TimeSpan.FromMinutes(2));
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex)
+        {
+            Dialogs.Error(this, "Couldn't check for updates. Check the internet connection and try again.", ex);
+            return;
+        }
+        finally
+        {
+            ShowUpdateStatus();
+        }
+
+        if (info is null)
+        {
+            Dialogs.Info(this, $"You have the latest version ({u.CurrentVersion}).");
+            return;
+        }
+        var version = info.TargetFullRelease.Version;
+        if (!Dialogs.Confirm(this, $"Version {version} is available (you have {u.CurrentVersion}).\n\n" +
+                                   "Install it now? ContactSync closes and starts again by itself, which takes a few seconds."))
+            return;
+        try
+        {
+            await BusyDialog.RunAsync(this, $"Downloading version {version}…", async ct => { await u.DownloadAsync(info, null, ct); return true; }, TimeSpan.FromMinutes(30));
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex)
+        {
+            Dialogs.Error(this, "Couldn't download the update. ContactSync keeps running the current version.", ex);
+            return;
+        }
+        u.InstallAndRestart(background: false);
+    }
+
     public void RefreshSettings()
     {
         _loadingSettings = true;
@@ -344,6 +404,7 @@ internal sealed class MainWindow : Form
             _interval.Value = Math.Clamp(s.SyncIntervalMinutes, (int)_interval.Minimum, (int)_interval.Maximum);
             _autoUpdate.Checked = s.AutoUpdateEnabled;
             try { _autostart.Checked = Autostart.IsEnabled; } catch { _autostart.Enabled = false; }
+            ShowUpdateStatus();
         }
         finally
         {
