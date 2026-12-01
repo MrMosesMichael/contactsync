@@ -1,3 +1,5 @@
+using System.Globalization;
+using ContactSync.Core.Matching;
 using ContactSync.Core.Model;
 using GContact = Microsoft.Graph.Models.Contact;
 using GAddress = Microsoft.Graph.Models.PhysicalAddress;
@@ -77,6 +79,72 @@ internal static class GraphContactMapper
         var d = value.Value.UtcDateTime.AddHours(12).Date;
         return new PartialDate(d.Year <= 1604 ? null : d.Year, d.Month, d.Day);
     }
+
+    /// <summary>Slot usage counted on the raw contact: X.500 addresses we don't sync still take an email slot.</summary>
+    public static OutlookSlots SlotsOf(GContact g) => new()
+    {
+        Emails = g.EmailAddresses?.Count ?? 0,
+        HasMobile = !string.IsNullOrWhiteSpace(g.MobilePhone),
+        BusinessPhones = (g.BusinessPhones ?? []).Count(p => !string.IsNullOrWhiteSpace(p)),
+        HomePhones = (g.HomePhones ?? []).Count(p => !string.IsNullOrWhiteSpace(p)),
+        HasBusinessAddress = HasAddress(g.BusinessAddress),
+        HasHomeAddress = HasAddress(g.HomeAddress),
+        HasOtherAddress = HasAddress(g.OtherAddress),
+        HasWebsite = !string.IsNullOrWhiteSpace(g.BusinessHomePage),
+        HasBirthday = g.Birthday is not null,
+        HasName = !string.IsNullOrWhiteSpace(g.GivenName) || !string.IsNullOrWhiteSpace(g.Surname),
+        HasNickname = !string.IsNullOrWhiteSpace(g.NickName),
+        HasCompany = !string.IsNullOrWhiteSpace(g.CompanyName),
+        HasJobTitle = !string.IsNullOrWhiteSpace(g.JobTitle),
+    };
+
+    private static bool HasAddress(GAddress? a) =>
+        a is not null && new[] { a.Street, a.City, a.State, a.PostalCode, a.CountryOrRegion }.Any(s => !string.IsNullOrWhiteSpace(s));
+
+    /// <summary>A PATCH body that sets only the slots the placement fills. Collections keep their existing entries first.</summary>
+    public static GContact ToPatch(GContact existing, OutlookPlacement p)
+    {
+        var patch = new GContact();
+        var notes = p.NotesToAppend;
+
+        if (p.Emails.Count > 0)
+            patch.EmailAddresses = [.. existing.EmailAddresses ?? [], .. p.Emails.Select(e => new global::Microsoft.Graph.Models.EmailAddress { Address = e, Name = e })];
+        if (p.MobilePhone is not null) patch.MobilePhone = p.MobilePhone;
+        if (p.BusinessPhones.Count > 0) patch.BusinessPhones = [.. (existing.BusinessPhones ?? []).Where(x => !string.IsNullOrWhiteSpace(x)), .. p.BusinessPhones];
+        if (p.HomePhones.Count > 0) patch.HomePhones = [.. (existing.HomePhones ?? []).Where(x => !string.IsNullOrWhiteSpace(x)), .. p.HomePhones];
+        if (p.BusinessAddress is { } ba) patch.BusinessAddress = ToGraph(ba);
+        if (p.HomeAddress is { } ha) patch.HomeAddress = ToGraph(ha);
+        if (p.OtherAddress is { } oa) patch.OtherAddress = ToGraph(oa);
+        if (p.Website is not null) patch.BusinessHomePage = p.Website;
+        if (p.Birthday is { Year: { } year } b)
+        {
+            // Midnight UTC, as Graph documents; ToPartialDate reads it back as the same day.
+            patch.Birthday = new DateTimeOffset(year, b.Month, b.Day, 0, 0, 0, TimeSpan.Zero);
+        }
+        else if (p.Birthday is { } noYear)
+        {
+            // Graph has no way to write a birthday without a year; keep it in the notes instead.
+            notes = OutlookPlacement.AppendNotes(notes, $"Birthday: {ContactAdditions.Format(noYear)}");
+        }
+        if (p.GivenName is not null) patch.GivenName = p.GivenName;
+        if (p.Surname is not null) patch.Surname = p.Surname;
+        if ((p.GivenName ?? p.Surname) is not null && string.IsNullOrWhiteSpace(existing.DisplayName))
+            patch.DisplayName = string.Join(' ', new[] { p.GivenName, p.Surname }.Where(s => s is not null));
+        if (p.Nickname is not null) patch.NickName = p.Nickname;
+        if (p.Company is not null) patch.CompanyName = p.Company;
+        if (p.JobTitle is not null) patch.JobTitle = p.JobTitle;
+        if (notes is not null) patch.PersonalNotes = OutlookPlacement.AppendNotes(existing.PersonalNotes, notes);
+        return patch;
+    }
+
+    private static GAddress ToGraph(PostalAddress a) => new()
+    {
+        Street = a.Street,
+        City = a.City,
+        State = a.Region,
+        PostalCode = a.PostalCode,
+        CountryOrRegion = a.Country,
+    };
 
     private static void AddAddress(List<PostalAddress> list, GAddress? a, AddressKind kind)
     {

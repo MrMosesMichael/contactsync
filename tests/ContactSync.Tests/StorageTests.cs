@@ -1,4 +1,5 @@
 using ContactSync.Core.Abstractions;
+using ContactSync.Core.Matching;
 using ContactSync.Storage;
 
 namespace ContactSync.Tests;
@@ -12,6 +13,24 @@ public sealed class StorageTests : IDisposable
     public void Dispose()
     {
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+    }
+
+    [Fact]
+    public void Match_decisions_round_trip_and_a_gmail_contact_merges_once()
+    {
+        var s = new SqliteStateStore(Path.Combine(_dir, "state.db"));
+        var t = DateTimeOffset.UtcNow;
+        s.SaveMatchDecision(new MatchDecision("people/1", "o1", MatchDecisionKind.Merge, t));
+        s.SaveMatchDecision(new MatchDecision("people/1", "o9", MatchDecisionKind.NotDuplicate, t));
+        s.SaveMatchDecision(new MatchDecision("people/1", "o2", MatchDecisionKind.Merge, t)); // replaces the o1 merge
+
+        var all = s.GetMatchDecisions().OrderBy(d => d.SourceId).ToList();
+        Assert.Equal([("o2", MatchDecisionKind.Merge), ("o9", MatchDecisionKind.NotDuplicate)], all.Select(d => (d.SourceId, d.Kind)));
+
+        s.RemoveMatchDecisions([new MatchKey("people/1", "o2")]);
+        Assert.Equal("o9", Assert.Single(s.GetMatchDecisions()).SourceId);
+        s.ClearMatchDecisions();
+        Assert.Empty(s.GetMatchDecisions());
     }
 
     [Fact]

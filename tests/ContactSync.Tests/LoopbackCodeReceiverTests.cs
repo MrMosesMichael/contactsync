@@ -86,6 +86,23 @@ public class LoopbackCodeReceiverTests
     }
 
     [Theory]
+    [InlineData("email%20https://www.googleapis.com/auth/contacts%20openid", "You're signed in")]
+    [InlineData("email%20openid", "permission to manage your contacts")]
+    public async Task Browser_page_says_when_contacts_permission_was_left_unticked(string scope, string expected)
+    {
+        const string contacts = "https://www.googleapis.com/auth/contacts";
+        using var receiver = new LoopbackCodeReceiver(_ => { }, [contacts]);
+        var receive = receiver.ReceiveCodeAsync(AuthUrl, CancellationToken.None);
+        using var browser = await SendAsync(receiver.RedirectUri, $"/?code=c1&scope={scope}", hangUp: false);
+
+        // The code is handed over either way; GoogleAuth reports the missing permission in the app too.
+        Assert.Equal("c1", (await receive.WaitAsync(TimeSpan.FromSeconds(10))).Code);
+        using var reader = new StreamReader(browser.GetStream(), Encoding.UTF8);
+        var reply = await reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains(expected, System.Net.WebUtility.HtmlDecode(reply));
+    }
+
+    [Theory]
     [InlineData("/favicon.ico", false)]
     [InlineData("/", false)]
     [InlineData("/?foo=bar", false)]

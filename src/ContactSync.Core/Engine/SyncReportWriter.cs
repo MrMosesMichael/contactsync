@@ -12,8 +12,20 @@ public static class SyncReportWriter
         var sb = new StringBuilder();
         sb.AppendLine("Action,Reason,Name,Company,Emails,Phones,Labels");
         foreach (var c in plan.Creates) Row(sb, "Create", "New in Outlook", c.Desired);
-        foreach (var u in plan.Updates) Row(sb, "Update", u.Reason == UpdateReason.EditedInGmail ? "Edited in Gmail; Outlook wins" : "Changed in Outlook", u.Desired);
-        foreach (var d in plan.Deletes) Row(sb, "Delete", d.Reason == DeleteReason.RemovedFromOutlook ? "Removed from Outlook" : "Duplicate synced copy", d.Existing.Data);
+        foreach (var u in plan.Updates)
+            Row(sb, u.Reason == UpdateReason.Adopted ? "Link" : "Update", u.Reason switch
+            {
+                UpdateReason.EditedInGmail => "Edited in Gmail; Outlook wins",
+                UpdateReason.Adopted => "Existing Gmail contact merged by you; becomes the synced copy",
+                _ => "Changed in Outlook",
+            }, u.Desired);
+        foreach (var d in plan.Deletes)
+            Row(sb, "Delete", d.Reason switch
+            {
+                DeleteReason.RemovedFromOutlook => "Removed from Outlook",
+                DeleteReason.MergedIntoOutlook => "Gmail duplicate merged into Outlook by you",
+                _ => "Duplicate synced copy",
+            }, d.Existing.Data);
         sb.AppendLine();
         sb.AppendLine($"# Summary,{Csv(plan.Summary)}");
         if (plan.HoldReason is not null) sb.AppendLine($"# HELD,{Csv(plan.HoldReason)}");

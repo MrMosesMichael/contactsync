@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace ContactSync.Core.Model;
 
 public enum PhoneKind { Mobile, Work, Home, WorkFax, HomeFax, Pager, Main, Other }
@@ -54,6 +56,7 @@ public sealed record Contact
     public IReadOnlyList<string> Categories { get; init; } = [];
 
     /// <summary>Labels this contact should carry in Gmail (besides the managed "From Outlook" label): its folder path, then its categories.</summary>
+    [JsonIgnore]
     public IReadOnlyList<string> Labels
     {
         get
@@ -67,6 +70,7 @@ public sealed record Contact
     }
 
     /// <summary>Best human-readable name for logs, reports, and the review UI.</summary>
+    [JsonIgnore]
     public string BestName
     {
         get

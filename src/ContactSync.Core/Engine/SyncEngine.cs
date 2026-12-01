@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using ContactSync.Core.Abstractions;
 using ContactSync.Core.Infrastructure;
+using ContactSync.Core.Matching;
 using ContactSync.Core.Model;
 using ContactSync.Core.Planning;
 using Microsoft.Extensions.Logging;
@@ -31,7 +32,11 @@ public sealed record SyncResult(
     SyncPlan Plan,
     string? ReportPath,
     IReadOnlyList<string> BackupFiles,
-    TimeSpan Duration);
+    TimeSpan Duration)
+{
+    /// <summary>Gmail-only contacts that look like Outlook contacts and haven't been reviewed yet.</summary>
+    public IReadOnlyList<DuplicateCandidate> Duplicates { get; init; } = [];
+}
 
 public static class StateKeys
 {
@@ -60,7 +65,8 @@ public sealed class SyncEngine(
         try
         {
             var result = await RunCoreAsync(request, ct).ConfigureAwait(false);
-            state.FinishRun(runId, result.Outcome.ToString(), result.Plan.Summary);
+            var summary = result.Plan.Summary + (result.Duplicates.Count > 0 ? $", possible duplicates to review {result.Duplicates.Count}" : "");
+            state.FinishRun(runId, result.Outcome.ToString(), summary);
             if (result.Outcome is SyncOutcome.Applied or SyncOutcome.NoChanges)
                 state.SetValue(StateKeys.LastSuccessUtc, DateTimeOffset.UtcNow.ToString("O"));
             return result with { Duration = sw.Elapsed };
@@ -88,11 +94,25 @@ public sealed class SyncEngine(
         var gmail = await target.ReadAllAsync(ct).ConfigureAwait(false);
         log.LogInformation("Read {Outlook} Outlook contacts and {Gmail} Gmail contacts", outlook.Count, gmail.Count);
 
-        // 3. Plan.
+        // 3. Plan, and look for Gmail-only contacts that may be the same people as Outlook contacts.
         var links = state.GetLinks();
-        var plan = SyncPlanner.Plan(outlook, gmail, links, settings.Safety, request.AllowLargeDeletes);
+        var decisions = state.GetMatchDecisions();
+        var plan = SyncPlanner.Plan(outlook, gmail, links, settings.Safety, request.AllowLargeDeletes, decisions);
         foreach (var w in plan.Warnings) log.LogWarning("{Warning}", w);
         log.LogInformation("Plan: {Summary}", plan.Summary);
+        var duplicates = DuplicateMatcher.Find(outlook, gmail, decisions);
+        if (duplicates.Count > 0)
+            log.LogInformation("{Count} possible duplicates to review ({Likely} likely)", duplicates.Count, duplicates.Count(d => d.Strength == MatchStrength.Likely));
+
+        var result = await DecideAndExecuteAsync(request, plan, outlook, gmail, links, decisions, ct).ConfigureAwait(false);
+        return result with { Duplicates = duplicates };
+    }
+
+    private async Task<SyncResult> DecideAndExecuteAsync(
+        SyncRequest request, SyncPlan plan, IReadOnlyList<Contact> outlook, IReadOnlyList<TargetContact> gmail,
+        IReadOnlyDictionary<string, LinkState> links, IReadOnlyList<MatchDecision> decisions, CancellationToken ct)
+    {
+        var apply = request.Mode == SyncMode.Apply;
 
         var firstSyncApproved = state.GetValue(StateKeys.FirstSyncApproved) == "true";
 
@@ -113,6 +133,7 @@ public sealed class SyncEngine(
 
         // Heal local state from the markers on Google, so EditedInGmail detection works after a lost DB.
         HealLinks(gmail, links);
+        ForgetStaleMerges(gmail, decisions);
 
         if (!plan.HasChanges)
         {
@@ -120,8 +141,9 @@ public sealed class SyncEngine(
             return new SyncResult(SyncOutcome.NoChanges, plan, null, [], TimeSpan.Zero);
         }
 
-        // 4. Back up before writing: first real sync, overdue weekly backup, or an override of the deletion hold.
-        var backups = await BackupIfDueAsync(force: !firstSyncApproved || request.AllowLargeDeletes, ct).ConfigureAwait(false);
+        // 4. Back up before writing: first real sync, overdue weekly backup, an override of the deletion hold,
+        //    or merges (which change or remove Gmail contacts ContactSync didn't create).
+        var backups = await BackupIfDueAsync(force: !firstSyncApproved || request.AllowLargeDeletes || plan.Merges.Count > 0, ct).ConfigureAwait(false);
 
         // 5. Execute.
         await ExecuteAsync(plan, outlook, ct).ConfigureAwait(false);
@@ -147,12 +169,23 @@ public sealed class SyncEngine(
             throw new AccountMismatchException(kind, state.GetValue(nameKey) ?? expected, actual.DisplayName);
     }
 
+    /// <summary>Merge decisions for Gmail contacts that are gone or already synced have nothing left to do.</summary>
+    private void ForgetStaleMerges(IReadOnlyList<TargetContact> gmail, IReadOnlyList<MatchDecision> decisions)
+    {
+        var gmailOnly = gmail.Where(t => !t.IsManaged).Select(t => t.ResourceName).ToHashSet(StringComparer.Ordinal);
+        var stale = decisions.Where(d => d.Kind == MatchDecisionKind.Merge && !gmailOnly.Contains(d.GmailResourceName)).Select(d => d.Key).ToList();
+        if (stale.Count == 0) return;
+        state.RemoveMatchDecisions(stale);
+        log.LogInformation("Cleared {Count} completed merge decisions", stale.Count);
+    }
+
     /// <summary>Forget which accounts this install is bound to (after a deliberate account change).</summary>
     public static void UnbindAccounts(ISyncStateStore state)
     {
         foreach (var key in new[] { StateKeys.GoogleAccountId, StateKeys.GoogleAccountName, StateKeys.MicrosoftAccountId, StateKeys.MicrosoftAccountName })
             state.SetValue(key, null);
         state.ClearLinks();
+        state.ClearMatchDecisions();
         state.SetValue(StateKeys.FirstSyncApproved, null);
     }
 
@@ -195,17 +228,22 @@ public sealed class SyncEngine(
         {
             var updated = await target.UpdateAsync(chunk, ct).ConfigureAwait(false);
             state.UpsertLinks(updated.Where(t => t.IsManaged).Select(ToLink));
-            log.LogInformation("Updated {Count} contacts ({Edited} had been edited in Gmail)",
-                updated.Count, chunk.Count(u => u.Reason == UpdateReason.EditedInGmail));
+            log.LogInformation("Updated {Count} contacts ({Edited} had been edited in Gmail, {Adopted} existing Gmail contacts linked)",
+                updated.Count, chunk.Count(u => u.Reason == UpdateReason.EditedInGmail), chunk.Count(u => u.Reason == UpdateReason.Adopted));
         }
 
-        foreach (var chunk in plan.Deletes.Chunk(batch))
+        foreach (var group in plan.Deletes.GroupBy(d => d.Reason == DeleteReason.MergedIntoOutlook))
         {
-            var victims = chunk.Select(d => d.Existing).ToList();
-            await target.DeleteAsync(victims, ct).ConfigureAwait(false);
-            state.RemoveLinksByResourceName(victims.Select(v => v.ResourceName));
-            log.LogInformation("Deleted {Count} contacts from Gmail", victims.Count);
+            foreach (var chunk in group.Chunk(batch))
+            {
+                var victims = chunk.Select(d => d.Existing).ToList();
+                await target.DeleteAsync(victims, userApprovedGmailOnly: group.Key, ct).ConfigureAwait(false);
+                state.RemoveLinksByResourceName(victims.Select(v => v.ResourceName));
+                log.LogInformation(group.Key ? "Removed {Count} Gmail duplicates merged into Outlook" : "Deleted {Count} contacts from Gmail", victims.Count);
+            }
         }
+
+        if (plan.Merges.Count > 0) state.RemoveMatchDecisions(plan.Merges.Select(m => m.Decision));
     }
 
     private static LinkState ToLink(TargetContact t) =>

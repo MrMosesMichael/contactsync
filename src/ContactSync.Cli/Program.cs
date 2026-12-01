@@ -120,6 +120,12 @@ sync.SetAction(pr => Run(pr, async (host, ct) =>
     Console.WriteLine($"Plan:    {result.Plan.Summary}");
     if (result.ReportPath is not null) Console.WriteLine($"Report:  {result.ReportPath}");
     foreach (var b in result.BackupFiles) Console.WriteLine($"Backup:  {b}");
+    if (result.Duplicates.Count > 0)
+    {
+        Console.WriteLine($"Possible duplicates ({result.Duplicates.Count}; review them in the ContactSync window):");
+        foreach (var d in result.Duplicates)
+            Console.WriteLine($"  [{d.Strength}] Outlook \"{d.Outlook.BestName}\" ~ Gmail \"{d.Gmail.Data.BestName}\": {string.Join("; ", d.Reasons)}");
+    }
     if (result.Outcome == SyncOutcome.NeedsFirstSyncApproval)
         Console.WriteLine("Review the report, then run: contactsync-cli sync --apply --approve-first-sync");
     return result.Outcome is SyncOutcome.Held or SyncOutcome.NeedsFirstSyncApproval ? NeedsAttention : Ok;

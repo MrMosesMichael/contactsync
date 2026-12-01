@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.NetworkInformation;
 using ContactSync.Core.Engine;
 using ContactSync.Core.Infrastructure;
+using ContactSync.Core.Matching;
 using ContactSync.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
@@ -31,9 +32,12 @@ internal sealed class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _syncNowItem;
     private readonly ToolStripMenuItem _resumeItem;
     private readonly ToolStripMenuItem _autoUpdateItem;
+    private readonly ToolStripMenuItem _duplicatesItem;
 
     private MainWindow? _main;
     private Attention _notifiedAttention = Attention.None;
+    private int _notifiedDuplicates;
+    private bool _balloonIsAboutDuplicates;
     private long _lastAttentionBalloonTicks;
 
     public AppHost Host { get; }
@@ -62,6 +66,7 @@ internal sealed class TrayApp : ApplicationContext
         _fixItem = new ToolStripMenuItem("Fix this…", null, async (_, _) => await FixAsync(Sync.Status.Attention));
         _syncNowItem = new ToolStripMenuItem("Sync now", null, async (_, _) => await SyncNowAsync());
         var openItem = new ToolStripMenuItem("Open ContactSync…", null, (_, _) => ShowMain()) { Font = new Font(_headlineItem.Font, FontStyle.Bold) };
+        _duplicatesItem = new ToolStripMenuItem("Review possible duplicates…", null, async (_, _) => await ReviewDuplicatesAsync(ShowMain(MainWindow.StatusTab))) { Visible = false };
 
         _resumeItem = new ToolStripMenuItem("Resume now", null, (_, _) => Sync.Resume());
         var pauseMenu = new ToolStripMenuItem("Pause syncing");
@@ -89,7 +94,7 @@ internal sealed class TrayApp : ApplicationContext
         [
             _headlineItem, _detailItem, _fixItem,
             new ToolStripSeparator(),
-            openItem, _syncNowItem, pauseMenu, reconnectMenu,
+            openItem, _syncNowItem, _duplicatesItem, pauseMenu, reconnectMenu,
             new ToolStripSeparator(),
             _autoUpdateItem,
             new ToolStripMenuItem("Export diagnostics…", null, (_, _) => ExportDiagnostics(null)),
@@ -100,7 +105,11 @@ internal sealed class TrayApp : ApplicationContext
 
         _icon = new NotifyIcon { ContextMenuStrip = menu, Icon = TrayIcons.For(StatusLevel.Ok), Text = "ContactSync", Visible = true };
         _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowMain(); };
-        _icon.BalloonTipClicked += async (_, _) => await FixAsync(Sync.Status.Attention);
+        _icon.BalloonTipClicked += async (_, _) =>
+        {
+            if (_balloonIsAboutDuplicates) await ReviewDuplicatesAsync(ShowMain(MainWindow.StatusTab));
+            else await FixAsync(Sync.Status.Attention);
+        };
 
         // ---- triggers ----
         Sync.StatusChanged += status => Post(() => ApplyStatus(status));
@@ -133,8 +142,28 @@ internal sealed class TrayApp : ApplicationContext
         _syncNowItem.Enabled = !status.IsRunning;
         _resumeItem.Enabled = status.PausedUntilUtc is not null;
 
+        var duplicates = DuplicateCount(status);
+        _duplicatesItem.Visible = duplicates > 0;
+        _duplicatesItem.Text = $"Review {duplicates} possible duplicate{(duplicates == 1 ? "" : "s")}…";
+
         _main?.ShowStatus(status);
         Notify(status);
+        NotifyDuplicates(status, duplicates);
+    }
+
+    public static int DuplicateCount(SyncStatus status) => status.LastResult?.Duplicates.Count ?? 0;
+
+    /// <summary>Once when new possible duplicates appear, and only when nothing more urgent is going on.</summary>
+    private void NotifyDuplicates(SyncStatus status, int count)
+    {
+        if (status.IsRunning || status.LastResult is null) return;
+        if (count > _notifiedDuplicates && status.Attention == Attention.None)
+        {
+            Balloon(15_000, $"{count} possible duplicate contact{(count == 1 ? "" : "s")}",
+                "Some Gmail contacts look like the same people as Outlook contacts. Click here to review them, so your phone shows each person once.",
+                ToolTipIcon.Info);
+        }
+        _notifiedDuplicates = count;
     }
 
     /// <summary>One notification per new problem, not one per failed run.</summary>
@@ -149,11 +178,18 @@ internal sealed class TrayApp : ApplicationContext
         ShowAttentionBalloon(status);
     }
 
+    /// <summary>Shows a notification; remembers what clicking it should open.</summary>
+    private void Balloon(int timeoutMs, string title, string text, ToolTipIcon icon, bool aboutDuplicates = false)
+    {
+        _balloonIsAboutDuplicates = aboutDuplicates;
+        _icon.ShowBalloonTip(timeoutMs, title, text, icon);
+    }
+
     private void ShowAttentionBalloon(SyncStatus status)
     {
         _notifiedAttention = status.Attention;
         _lastAttentionBalloonTicks = Environment.TickCount64;
-        _icon.ShowBalloonTip(15_000, status.Headline, (status.Detail is { Length: > 0 } d ? Shorten(d, 180) + "\n" : "") + "Click here to fix it.",
+        Balloon(15_000, status.Headline, (status.Detail is { Length: > 0 } d ? Shorten(d, 180) + "\n" : "") + "Click here to fix it.",
             status.Level == StatusLevel.Error ? ToolTipIcon.Error : ToolTipIcon.Warning);
     }
 
@@ -212,8 +248,8 @@ internal sealed class TrayApp : ApplicationContext
         if (report.Result is { Outcome: SyncOutcome.Applied or SyncOutcome.NoChanges } r)
         {
             var p = r.Plan;
-            _icon.ShowBalloonTip(5_000, "Sync complete",
-                p.HasChanges ? $"Added {p.Creates.Count}, updated {p.Updates.Count}, removed {p.Deletes.Count}." : "Everything was already up to date.",
+            Balloon(5_000, "Sync complete",
+                p.HasChanges ? Describe(p) : "Everything was already up to date.",
                 ToolTipIcon.Info);
         }
         else if (Sync.Status is { Attention: not Attention.None } status)
@@ -225,12 +261,12 @@ internal sealed class TrayApp : ApplicationContext
         else if (report.Error is { } ex)
         {
             // Below the alert threshold the scheduler stays quiet, but someone who clicked "Sync now" wants to know.
-            _icon.ShowBalloonTip(10_000, "Sync didn't finish", Shorten(ex.Message, 200) + "\nIt will try again automatically.", ToolTipIcon.Warning);
+            Balloon(10_000, "Sync didn't finish", Shorten(ex.Message, 200) + "\nIt will try again automatically.", ToolTipIcon.Warning);
         }
     }
 
-    /// <summary>Computes a fresh preview and shows it; asks for approval when the first sync or a held sync needs it.</summary>
-    public async Task ReviewAsync(IWin32Window owner)
+    /// <summary>Runs a dry run behind a busy dialog. Null (after telling the user why) if it didn't produce a result.</summary>
+    private async Task<SyncResult?> PreviewAsync(IWin32Window owner)
     {
         RunReport preview;
         try
@@ -240,28 +276,48 @@ internal sealed class TrayApp : ApplicationContext
         }
         catch (OperationCanceledException)
         {
-            return;
+            return null;
         }
 
         if (preview.Skipped)
         {
             Dialogs.Info(owner, "A sync is running right now. Try again in a moment.");
-            return;
+            return null;
         }
         if (preview.Error is { } error)
         {
             Dialogs.Error(owner, "Couldn't work out the changes.", error);
-            return;
+            return null;
         }
+        return preview.Result!;
+    }
 
-        var result = preview.Result!;
-        var firstSyncApproved = Host.State.GetValue(StateKeys.FirstSyncApproved) == "true";
-        var kind = result.Outcome == SyncOutcome.Held ? ReviewKind.Held
-            : !firstSyncApproved ? ReviewKind.FirstSync
-            : ReviewKind.Preview;
+    /// <summary>Computes a fresh preview and shows it; asks for approval when the first sync or a held sync needs it.</summary>
+    public async Task ReviewAsync(IWin32Window owner)
+    {
+        SyncResult? result;
+        ReviewKind kind;
+        while (true)
+        {
+            result = await PreviewAsync(owner);
+            if (result is null) return;
 
-        using var form = new ReviewForm(result, kind);
-        if (form.ShowDialog(owner) != DialogResult.OK) return;
+            var firstSyncApproved = Host.State.GetValue(StateKeys.FirstSyncApproved) == "true";
+            kind = result.Outcome == SyncOutcome.Held ? ReviewKind.Held
+                : !firstSyncApproved ? ReviewKind.FirstSync
+                : ReviewKind.Preview;
+
+            using var form = new ReviewForm(result, kind);
+            var answer = form.ShowDialog(owner);
+            if (answer == DialogResult.Retry)
+            {
+                // "Review duplicates first": merges change what the sync will do, so preview again afterwards.
+                await ReviewDuplicatesAsync(owner, result.Duplicates, syncAfterwards: false);
+                continue;
+            }
+            if (answer != DialogResult.OK) return;
+            break;
+        }
 
         RunReport applied;
         try
@@ -282,11 +338,82 @@ internal sealed class TrayApp : ApplicationContext
         else if (applied.Result is { } r)
             Dialogs.Info(owner, r.Outcome switch
             {
-                SyncOutcome.Applied => $"Done. Added {r.Plan.Creates.Count}, updated {r.Plan.Updates.Count}, removed {r.Plan.Deletes.Count}.\n\nFrom now on ContactSync keeps Gmail up to date on its own.",
+                SyncOutcome.Applied => $"Done. {Describe(r.Plan)}\n\nFrom now on ContactSync keeps Gmail up to date on its own.",
                 SyncOutcome.NoChanges => "Done. Everything was already up to date.",
                 SyncOutcome.Held => "Outlook changed while you were reviewing, and the sync was held again. Please review once more.",
                 _ => r.Outcome.ToString(),
             });
+    }
+
+    private static string Describe(Core.Planning.SyncPlan p)
+    {
+        var adopted = p.Updates.Count(u => u.Reason == Core.Planning.UpdateReason.Adopted);
+        var merged = p.Deletes.Count(d => d.Reason == Core.Planning.DeleteReason.MergedIntoOutlook);
+        var text = $"Added {p.Creates.Count}, updated {p.Updates.Count - adopted}, removed {p.Deletes.Count - merged}.";
+        if (adopted + merged > 0) text += $" Merged {adopted + merged} duplicate{(adopted + merged == 1 ? "" : "s")}.";
+        return text;
+    }
+
+    /// <summary>
+    /// Shows the duplicate review and saves the decisions (copying merged details into Outlook).
+    /// With no <paramref name="candidates"/>, runs a preview to find them first.
+    /// </summary>
+    public async Task ReviewDuplicatesAsync(IWin32Window owner, IReadOnlyList<DuplicateCandidate>? candidates = null, bool syncAfterwards = true)
+    {
+        if (candidates is null)
+        {
+            var preview = await PreviewAsync(owner);
+            if (preview is null) return;
+            candidates = preview.Duplicates;
+        }
+        if (candidates.Count == 0)
+        {
+            Dialogs.Info(owner, "No possible duplicates found. Every Gmail contact either came from Outlook or doesn't look like anyone in Outlook.");
+            return;
+        }
+
+        IReadOnlyList<ReviewChoice> choices;
+        using (var form = new DuplicatesForm(candidates))
+        {
+            if (form.ShowDialog(owner) != DialogResult.OK) return;
+            choices = form.Choices;
+        }
+        if (choices.Count == 0) return;
+
+        var merges = choices.Count(c => c.Kind == MatchDecisionKind.Merge);
+        ResolveResult result;
+        try
+        {
+            result = await BusyDialog.RunAsync(owner,
+                merges > 0 ? $"Saving your choices…\n\nCopying details from Gmail into {merges} Outlook contact{(merges == 1 ? "" : "s")}." : "Saving your choices…",
+                async ct => await DuplicateResolver.ApplyAsync(await Host.SourceAsync(), Host.State, choices, null, _log, ct),
+                timeout: TimeSpan.FromMinutes(30));
+        }
+        catch (OperationCanceledException)
+        {
+            Dialogs.Info(owner, "Stopped. The choices saved so far are kept; the rest are still waiting for review.");
+            return;
+        }
+        catch (Exception ex)
+        {
+            Dialogs.Error(owner, "Couldn't save your choices. The choices saved so far are kept.", ex);
+            return;
+        }
+
+        var firstSyncApproved = Host.State.GetValue(StateKeys.FirstSyncApproved) == "true";
+        var lines = new List<string>();
+        if (result.Merged > 0)
+            lines.Add($"Merged {result.Merged}: their details are now in Outlook. " +
+                      (firstSyncApproved && syncAfterwards ? "Gmail is being updated now." : "Gmail is updated when the sync runs."));
+        if (result.NotDuplicates > 0)
+            lines.Add($"{result.NotDuplicates} marked as different people. ContactSync won't suggest them again.");
+        if (result.Failed.Count > 0)
+            lines.Add($"{result.Failed.Count} couldn't be merged and are still waiting for review:\n" +
+                      string.Join("\n", result.Failed.Take(5).Select(f => $"  •  {f.Candidate.Outlook.BestName}: {f.Error}")));
+        if (result.Failed.Count > 0) Dialogs.Error(owner, string.Join("\n\n", lines));
+        else Dialogs.Info(owner, string.Join("\n\n", lines));
+
+        if (result.Merged > 0 && firstSyncApproved && syncAfterwards) await SyncNowAsync();
     }
 
     public void ExportDiagnostics(IWin32Window? owner)
@@ -358,13 +485,13 @@ internal sealed class TrayApp : ApplicationContext
         if (!IsSetUp)
         {
             if (background)
-                _icon.ShowBalloonTip(15_000, "ContactSync isn't set up yet", "Click here to finish setup.", ToolTipIcon.Info);
+                Balloon(15_000, "ContactSync isn't set up yet", "Click here to finish setup.", ToolTipIcon.Info);
             else
                 ShowMain(settings.Google.IsConfigured && (settings.Microsoft.IsConfigured || IsTestMode) ? MainWindow.AccountsTab : MainWindow.AdvancedTab);
             return;
         }
         if (!background)
-            _icon.ShowBalloonTip(5_000, "ContactSync is running",
+            Balloon(5_000, "ContactSync is running",
                 "It syncs in the background. Find it in the notification area by the clock.", ToolTipIcon.Info);
     }
 

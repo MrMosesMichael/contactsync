@@ -32,7 +32,9 @@ internal sealed class ReviewForm : Form
         MinimumSize = new Size(560, 400);
         Padding = new Padding(12);
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+        var duplicates = result.Duplicates.Count;
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -42,17 +44,57 @@ internal sealed class ReviewForm : Form
         layout.Controls.Add(new WrapLabel { Text = Headline(plan, kind), Font = new Font(Font.FontFamily, 11f, FontStyle.Bold) });
         layout.Controls.Add(new WrapLabel { Text = Explanation(plan, kind) });
 
+        // Duplicates are best reviewed before the first sync: merging then adopts the existing Gmail contact
+        // (keeping its photo and star) instead of adding a second copy of that person.
+        var reviewDuplicates = new Button
+        {
+            Text = $"Review {duplicates} possible duplicate{(duplicates == 1 ? "" : "s")} first…",
+            AutoSize = true,
+            DialogResult = DialogResult.Retry,
+        };
+        var banner = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            ColumnCount = 2,
+            BackColor = Color.FromArgb(255, 244, 206),
+            Padding = new Padding(8),
+            Margin = new Padding(0, 8, 0, 8),
+            Visible = duplicates > 0 && kind != ReviewKind.Held,
+        };
+        banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        banner.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        banner.Controls.Add(new WrapLabel
+        {
+            Text = $"{duplicates} Gmail contact{(duplicates == 1 ? " looks" : "s look")} like the same people as Outlook contacts. " +
+                   (kind == ReviewKind.FirstSync
+                       ? "Review them first, or your phone will show those people twice."
+                       : "Review them so your phone shows each person once."),
+            ForeColor = Color.Black,
+            Anchor = AnchorStyles.Left,
+        }, 0, 0);
+        banner.Controls.Add(reviewDuplicates, 1, 0);
+        layout.Controls.Add(banner);
+
         var list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = false };
         list.Columns.Add("Change", 90);
         list.Columns.Add("Name", 240);
         list.Columns.Add("Details", 420);
         list.BeginUpdate();
         foreach (var d in plan.Deletes)
-            list.Items.Add(Row("Remove", d.Existing.Data, d.Reason == DeleteReason.RemovedFromOutlook ? "No longer in Outlook" : "Extra copy of the same contact"));
+            list.Items.Add(Row("Remove", d.Existing.Data, d.Reason switch
+            {
+                DeleteReason.RemovedFromOutlook => "No longer in Outlook",
+                DeleteReason.MergedIntoOutlook => "Duplicate you merged; its details are already in Outlook",
+                _ => "Extra copy of the same contact",
+            }));
         foreach (var u in plan.Updates)
-            list.Items.Add(Row("Update", u.Desired, u.Reason == UpdateReason.EditedInGmail
-                ? "Was edited on the phone or in Gmail; the Outlook version will be put back"
-                : "Changed in Outlook"));
+            list.Items.Add(Row(u.Reason == UpdateReason.Adopted ? "Link" : "Update", u.Desired, u.Reason switch
+            {
+                UpdateReason.EditedInGmail => "Was edited on the phone or in Gmail; the Outlook version will be put back",
+                UpdateReason.Adopted => "Already in Gmail; it becomes the synced copy (keeps its photo and star)",
+                _ => "Changed in Outlook",
+            }));
         foreach (var c in plan.Creates)
             list.Items.Add(Row("Add", c.Desired, Describe(c.Desired)));
         list.EndUpdate();
@@ -116,10 +158,7 @@ internal sealed class ReviewForm : Form
         {
             ReviewKind.FirstSync =>
                 "Nothing has been copied yet. Check that this looks right, then approve. A backup of the Gmail contacts is saved first." +
-                untouched +
-                (plan.GmailOnlyCount > 0
-                    ? " If some of those are the same people as Outlook contacts, the phone shows both until duplicates are reviewed."
-                    : ""),
+                untouched,
             ReviewKind.Held =>
                 $"{plan.HoldReason} This can happen when contacts are deleted or moved in Outlook, or when Outlook returns an incomplete list. " +
                 "If the removals are expected, allow them once (a backup is saved first). Otherwise choose Not now; ContactSync keeps checking and continues on its own once Outlook looks normal again.",

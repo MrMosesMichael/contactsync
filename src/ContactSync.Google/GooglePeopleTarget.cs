@@ -206,11 +206,11 @@ public sealed class GooglePeopleTarget : IContactTarget
             .ToList();
     }
 
-    public async Task DeleteAsync(IReadOnlyList<TargetContact> contacts, CancellationToken ct)
+    public async Task DeleteAsync(IReadOnlyList<TargetContact> contacts, bool userApprovedGmailOnly, CancellationToken ct)
     {
         if (contacts.Count == 0) return;
         var unmanaged = contacts.Where(c => !c.IsManaged).ToList();
-        if (unmanaged.Count > 0)
+        if (unmanaged.Count > 0 && !userApprovedGmailOnly)
             throw new InvalidOperationException($"Refusing to delete {unmanaged.Count} Gmail contact(s) that weren't created by ContactSync.");
 
         var svc = await ServiceAsync(ct).ConfigureAwait(false);

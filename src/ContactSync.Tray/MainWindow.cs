@@ -27,6 +27,7 @@ internal sealed class MainWindow : Form
     private readonly Label _linkCount = new() { AutoSize = true };
     private readonly Button _syncNow = new() { Text = "Sync now", AutoSize = true };
     private readonly Button _fix = new() { AutoSize = true, Visible = false };
+    private readonly Button _duplicates = new() { Text = "Find duplicates…", AutoSize = true };
     private readonly ListView _runs = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
 
     // Accounts
@@ -146,7 +147,8 @@ internal sealed class MainWindow : Form
         _fix.Click += async (_, _) => await _app.FixAsync(_app.Sync.Status.Attention);
         var preview = new Button { Text = "Preview changes…", AutoSize = true };
         preview.Click += async (_, _) => await _app.ReviewAsync(this);
-        layout.Controls.Add(Buttons(_fix, _syncNow, preview));
+        _duplicates.Click += async (_, _) => await _app.ReviewDuplicatesAsync(this);
+        layout.Controls.Add(Buttons(_fix, _syncNow, preview, _duplicates));
 
         layout.Controls.Add(new Label { Text = "Recent activity", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(3, 10, 3, 3) });
         _runs.Columns.Add("When", 130);
@@ -195,6 +197,9 @@ internal sealed class MainWindow : Form
             Attention.WrongAccount => "Check accounts…",
             _ => "Details…",
         };
+        var duplicates = TrayApp.DuplicateCount(status);
+        _duplicates.Text = duplicates > 0 ? $"Review {duplicates} possible duplicate{(duplicates == 1 ? "" : "s")}…" : "Find duplicates…";
+        _duplicates.Enabled = !status.IsRunning;
         if (!status.IsRunning && Visible) RefreshRuns();
     }
 
@@ -395,11 +400,13 @@ internal sealed class MainWindow : Form
         backup.Click += async (_, _) => await BackupNowAsync();
         var reset = new Button { Text = "Reset account binding…", AutoSize = true };
         reset.Click += (_, _) => ResetBinding();
+        var forget = new Button { Text = "Forget duplicate choices…", AutoSize = true };
+        forget.Click += (_, _) => ForgetDuplicateChoices();
         layout.Controls.Add(Group("Maintenance", new WrapLabel
         {
-            Text = "Backups of the Gmail contacts are saved automatically before the first sync, weekly, and before large removals. " +
+            Text = "Backups of the Gmail contacts are saved automatically before the first sync, weekly, before merging duplicates, and before large removals. " +
                    "Resetting the binding lets ContactSync sync different accounts; the first sync must be approved again.",
-        }, Buttons(dataFolder, backup, reset)));
+        }, Buttons(dataFolder, backup, reset, forget)));
         return page;
     }
 
@@ -477,6 +484,21 @@ internal sealed class MainWindow : Form
         _app.Sync.UserResolved("account binding reset");
         RefreshAccounts();
         Dialogs.Info(this, "Done. Connect the accounts you want on the Accounts tab, then preview and approve the first sync.");
+    }
+
+    private void ForgetDuplicateChoices()
+    {
+        var count = _app.Host.State.GetMatchDecisions().Count;
+        if (count == 0)
+        {
+            Dialogs.Info(this, "There are no saved duplicate choices.");
+            return;
+        }
+        if (!Dialogs.Confirm(this,
+                $"Forget {count} saved duplicate choice{(count == 1 ? "" : "s")}?\n\nPairs you marked as \"Not the same person\" will be suggested again. " +
+                "Details already copied into Outlook stay there.")) return;
+        _app.Host.State.ClearMatchDecisions();
+        Dialogs.Info(this, "Done. Use \"Find duplicates…\" on the Status tab to review again.");
     }
 
     // ---- layout helpers -------------------------------------------------------------------------

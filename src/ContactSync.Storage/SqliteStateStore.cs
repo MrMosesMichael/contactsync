@@ -1,4 +1,5 @@
 using ContactSync.Core.Abstractions;
+using ContactSync.Core.Matching;
 using Microsoft.Data.Sqlite;
 
 namespace ContactSync.Storage;
@@ -40,6 +41,16 @@ public sealed class SqliteStateStore : ISyncStateStore
         // v2: Gmail-side content fingerprint replaces etag comparison (etags aren't per-contact).
         """
         ALTER TABLE links ADD COLUMN gmail_hash TEXT;
+        """,
+        // v3: duplicate review decisions (merge / not the same person).
+        """
+        CREATE TABLE match_decisions (
+            gmail_resource TEXT NOT NULL,
+            source_id      TEXT NOT NULL,
+            decision       TEXT NOT NULL,
+            decided_utc    TEXT NOT NULL,
+            PRIMARY KEY (gmail_resource, source_id)
+        );
         """,
     ];
 
@@ -150,6 +161,68 @@ public sealed class SqliteStateStore : ISyncStateStore
     }
 
     public void ClearLinks() => Exec("DELETE FROM links;");
+
+    public IReadOnlyList<MatchDecision> GetMatchDecisions()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT gmail_resource, source_id, decision, decided_utc FROM match_decisions;";
+        using var r = cmd.ExecuteReader();
+        var list = new List<MatchDecision>();
+        while (r.Read())
+        {
+            // Skip values written by a newer version rather than failing the whole sync.
+            if (!Enum.TryParse<MatchDecisionKind>(r.GetString(2), out var kind)) continue;
+            list.Add(new MatchDecision(r.GetString(0), r.GetString(1), kind, DateTimeOffset.Parse(r.GetString(3))));
+        }
+        return list;
+    }
+
+    public void SaveMatchDecision(MatchDecision decision)
+    {
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        // A Gmail contact is merged into at most one Outlook contact.
+        if (decision.Kind == MatchDecisionKind.Merge)
+        {
+            cmd.CommandText = "DELETE FROM match_decisions WHERE gmail_resource = $g AND decision = 'Merge';";
+            cmd.Parameters.AddWithValue("$g", decision.GmailResourceName);
+            cmd.ExecuteNonQuery();
+            cmd.Parameters.Clear();
+        }
+        cmd.CommandText = """
+            INSERT INTO match_decisions (gmail_resource, source_id, decision, decided_utc) VALUES ($g, $s, $d, $t)
+            ON CONFLICT(gmail_resource, source_id) DO UPDATE SET decision = excluded.decision, decided_utc = excluded.decided_utc;
+            """;
+        cmd.Parameters.AddWithValue("$g", decision.GmailResourceName);
+        cmd.Parameters.AddWithValue("$s", decision.SourceId);
+        cmd.Parameters.AddWithValue("$d", decision.Kind.ToString());
+        cmd.Parameters.AddWithValue("$t", decision.DecidedUtc.ToString("O"));
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public void RemoveMatchDecisions(IEnumerable<MatchKey> keys)
+    {
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM match_decisions WHERE gmail_resource = $g AND source_id = $s;";
+        var pg = cmd.Parameters.Add("$g", SqliteType.Text);
+        var ps = cmd.Parameters.Add("$s", SqliteType.Text);
+        foreach (var k in keys)
+        {
+            pg.Value = k.GmailResourceName;
+            ps.Value = k.SourceId;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    public void ClearMatchDecisions() => Exec("DELETE FROM match_decisions;");
 
     public string? GetValue(string key)
     {

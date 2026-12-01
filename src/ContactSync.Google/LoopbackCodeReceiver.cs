@@ -19,6 +19,8 @@ namespace ContactSync.Google;
 /// <item>Each connection is handled independently, so browser pre-connects, favicon requests or
 /// half-open sockets can't block the real redirect.</item>
 /// <item>Choosing Cancel on Google's page (error=access_denied) ends the wait right away as a cancellation.</item>
+/// <item>If the user unticked a required permission on Google's consent screen, the page says so and what to do,
+/// instead of claiming success (the app still gets the code and reports the same problem).</item>
 /// </list>
 /// </remarks>
 public sealed class LoopbackCodeReceiver : ICodeReceiver, IDisposable
@@ -26,9 +28,13 @@ public sealed class LoopbackCodeReceiver : ICodeReceiver, IDisposable
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(30);
     private readonly TcpListener _listener;
     private readonly Action<string> _openBrowser;
+    private readonly IReadOnlyList<string> _requiredScopes;
 
-    public LoopbackCodeReceiver(Action<string>? openBrowser = null)
+    /// <param name="openBrowser">Opens the sign-in URL; defaults to the system browser.</param>
+    /// <param name="requiredScopes">Scopes the app can't work without, checked against the redirect's granted "scope" list.</param>
+    public LoopbackCodeReceiver(Action<string>? openBrowser = null, IReadOnlyList<string>? requiredScopes = null)
     {
+        _requiredScopes = requiredScopes ?? [];
         _listener = new TcpListener(IPAddress.Loopback, 0);
         _listener.Start();
         RedirectUri = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/";
@@ -65,14 +71,14 @@ public sealed class LoopbackCodeReceiver : ICodeReceiver, IDisposable
                 var client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
                 // Not awaited: an idle browser connection must not hold up the real redirect, or sign-in
                 // completing once the code has arrived. Each handler ends on its own (read timeout).
-                _ = HandleAsync(client, result);
+                _ = HandleAsync(client, result, _requiredScopes);
             }
         }
         catch (Exception) when (ct.IsCancellationRequested || result.Task.IsCompleted) { }
         catch (Exception ex) { result.TrySetException(ex); }
     }
 
-    private static async Task HandleAsync(TcpClient client, TaskCompletionSource<AuthorizationCodeResponseUrl> result)
+    private static async Task HandleAsync(TcpClient client, TaskCompletionSource<AuthorizationCodeResponseUrl> result, IReadOnlyList<string> requiredScopes)
     {
         using var _ = client;
         using var timeout = new CancellationTokenSource(ReadTimeout);
@@ -105,7 +111,9 @@ public sealed class LoopbackCodeReceiver : ICodeReceiver, IDisposable
             else
             {
                 result.TrySetResult(new AuthorizationCodeResponseUrl(query));
-                page = "You're signed in. You can close this tab and go back to ContactSync.";
+                page = MissingScopes(query, requiredScopes)
+                    ? MissingPermissionPage
+                    : "You're signed in. You can close this tab and go back to ContactSync.";
             }
             await WriteAsync(stream, "200 OK", page, timeout.Token).ConfigureAwait(false);
         }
@@ -113,6 +121,19 @@ public sealed class LoopbackCodeReceiver : ICodeReceiver, IDisposable
         {
             // Browser went away, timed out, or sent garbage: ignore this connection.
         }
+    }
+
+    internal const string MissingPermissionPage =
+        "ContactSync wasn't given permission to manage your contacts, so it can't sync yet.\n\n" +
+        "Google shows each permission with a checkbox. Close this tab, go back to ContactSync and connect Google again, " +
+        "and this time tick the box next to \"See, edit, download, and permanently delete your contacts\" before you click Continue.";
+
+    /// <summary>True when Google reported the granted scopes and a required one isn't among them.</summary>
+    internal static bool MissingScopes(IReadOnlyDictionary<string, string> query, IReadOnlyList<string> required)
+    {
+        if (required.Count == 0 || !query.TryGetValue("scope", out var scope)) return false;
+        var granted = scope.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return required.Any(r => !granted.Contains(r, StringComparer.Ordinal));
     }
 
     /// <summary>Reads the request head and returns the request target ("/?code=…"), or null.</summary>
@@ -157,8 +178,8 @@ public sealed class LoopbackCodeReceiver : ICodeReceiver, IDisposable
     private static async Task WriteAsync(NetworkStream stream, string status, string message, CancellationToken ct)
     {
         var html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>ContactSync</title></head>" +
-                   "<body style=\"font-family:Segoe UI,system-ui,sans-serif;margin:3em;font-size:1.2em\"><p>" +
-                   WebUtility.HtmlEncode(message) + "</p></body></html>";
+                   "<body style=\"font-family:Segoe UI,system-ui,sans-serif;margin:3em;font-size:1.2em;max-width:40em;line-height:1.5\"><p>" +
+                   string.Join("</p><p>", message.Split("\n\n").Select(WebUtility.HtmlEncode)) + "</p></body></html>";
         var body = Encoding.UTF8.GetBytes(html);
         var head = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n");

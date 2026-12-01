@@ -1,3 +1,4 @@
+using ContactSync.Core.Matching;
 using ContactSync.Core.Model;
 using ContactSync.Core.Planning;
 
@@ -13,6 +14,12 @@ public interface IContactSource
     /// a partial result would be planned as mass deletions.
     /// </summary>
     Task<IReadOnlyList<Contact>> ReadAllAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Adds details to an existing contact (when a Gmail duplicate is merged into it). Never removes or
+    /// overwrites anything already there; details that don't fit the contact's fields go into its notes.
+    /// </summary>
+    Task AddDetailsAsync(string sourceId, ContactAdditions additions, CancellationToken ct);
 }
 
 /// <summary>The mirror address book (Gmail).</summary>
@@ -40,8 +47,11 @@ public interface IContactTarget
 
     Task<IReadOnlyList<TargetContact>> UpdateAsync(IReadOnlyList<UpdateOp> ops, CancellationToken ct);
 
-    /// <summary>Deletes managed contacts. Implementations must refuse to delete a contact that isn't managed.</summary>
-    Task DeleteAsync(IReadOnlyList<TargetContact> contacts, CancellationToken ct);
+    /// <summary>
+    /// Deletes contacts. Implementations must refuse to delete a contact that isn't managed, unless
+    /// <paramref name="userApprovedGmailOnly"/> is set: the user merged these Gmail-only duplicates into Outlook.
+    /// </summary>
+    Task DeleteAsync(IReadOnlyList<TargetContact> contacts, bool userApprovedGmailOnly, CancellationToken ct);
 }
 
 /// <summary>Persisted sync state. Everything here can be rebuilt from the clientData markers on Google contacts.</summary>
@@ -51,6 +61,11 @@ public interface ISyncStateStore
     void UpsertLinks(IEnumerable<LinkState> links);
     void RemoveLinksByResourceName(IEnumerable<string> resourceNames);
     void ClearLinks();
+
+    IReadOnlyList<MatchDecision> GetMatchDecisions();
+    void SaveMatchDecision(MatchDecision decision);
+    void RemoveMatchDecisions(IEnumerable<MatchKey> keys);
+    void ClearMatchDecisions();
 
     string? GetValue(string key);
     void SetValue(string key, string? value);
