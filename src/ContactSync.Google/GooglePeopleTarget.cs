@@ -72,20 +72,37 @@ public sealed class GooglePeopleTarget : IContactTarget
     private async Task<List<Person>> ListPeopleAsync(string personFields, CancellationToken ct)
     {
         var svc = await ServiceAsync(ct).ConfigureAwait(false);
-        var people = new List<Person>();
+        // Google can return the same contact more than once in a listing. Keep one copy per resource name (the
+        // last one seen), so a repeat can't break the read or be counted twice.
+        var people = new Dictionary<string, Person>(StringComparer.Ordinal);
+        var repeats = 0;
+        var pageNo = 0;
         string? pageToken = null;
         do
         {
+            pageNo++;
             var req = svc.People.Connections.List("people/me");
             req.PersonFields = personFields;
             req.PageSize = PageSize;
             req.PageToken = pageToken;
+            req.SortOrder = PeopleResource.ConnectionsResource.ListRequest.SortOrderEnum.FIRSTNAMEASCENDING;
             req.Sources = PeopleResource.ConnectionsResource.ListRequest.SourcesEnum.READSOURCETYPECONTACT;
             var page = await Call("List Gmail contacts", req.ExecuteAsync, ct).ConfigureAwait(false);
-            people.AddRange(page.Connections ?? []);
+            foreach (var p in page.Connections ?? [])
+            {
+                if (people.ContainsKey(p.ResourceName))
+                {
+                    repeats++;
+                    _log.LogDebug("Gmail listed {Resource} again (page {Page})", p.ResourceName, pageNo);
+                }
+                people[p.ResourceName] = p;
+            }
             pageToken = page.NextPageToken;
         } while (!string.IsNullOrEmpty(pageToken));
-        return people;
+        if (repeats > 0)
+            _log.LogWarning("Gmail listed {Repeats} contact(s) more than once across {Pages} page(s); kept one copy of each ({Count} contacts)",
+                repeats, pageNo, people.Count);
+        return people.Values.ToList();
     }
 
     private async Task LoadGroupsAsync(CancellationToken ct)
