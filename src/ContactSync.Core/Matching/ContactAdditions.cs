@@ -3,9 +3,10 @@ using ContactSync.Core.Model;
 namespace ContactSync.Core.Matching;
 
 /// <summary>
-/// What a Gmail contact has that its Outlook twin doesn't, i.e. what a merge copies into Outlook.
-/// Only fields the sync writes to Gmail matter here: anything else on the Gmail contact (photo, starred,
-/// the user's own labels) is either kept when the contact is adopted or isn't touched by the sync at all.
+/// What a Gmail contact has that its Outlook twin doesn't. Outlook is the source of truth, so a merge never
+/// copies these into Outlook: the Gmail contact is overwritten with Outlook's details (or removed), and these are
+/// dropped. The review window lists them so the user can see what goes. Only fields the sync writes to Gmail
+/// matter here: anything else on the Gmail contact (photo, starred, the user's own labels) is kept on adoption.
 /// </summary>
 public sealed record ContactAdditions
 {
@@ -58,25 +59,7 @@ public sealed record ContactAdditions
     public static string Format(PartialDate d) =>
         new DateTime(d.Year ?? 2000, d.Month, d.Day).ToString(d.Year is null ? "MMMM d" : "MMMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture);
 
-    /// <summary>These additions minus anything <paramref name="current"/> already has. Sources call this on the
-    /// contact as it is right before writing, so a retried or repeated merge doesn't add things twice.</summary>
-    public ContactAdditions Except(Contact current) => Compute(current, new Contact
-    {
-        SourceId = "",
-        GivenName = GivenName,
-        Surname = Surname,
-        Nickname = Nickname,
-        Company = Company,
-        JobTitle = JobTitle,
-        Emails = Emails,
-        Phones = Phones,
-        Addresses = Addresses,
-        Websites = Websites,
-        Birthday = Birthday,
-        Notes = Notes,
-    });
-
-    /// <summary>What <paramref name="gmail"/> would add to <paramref name="outlook"/>.</summary>
+    /// <summary>What <paramref name="gmail"/> has that <paramref name="outlook"/> doesn't.</summary>
     public static ContactAdditions Compute(Contact outlook, Contact gmail)
     {
         var o = ContactNormalizer.Normalize(outlook);

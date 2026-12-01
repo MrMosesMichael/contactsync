@@ -52,8 +52,9 @@ internal sealed class DuplicatesForm : Form
         });
         layout.Controls.Add(new WrapLabel
         {
-            Text = "If they're the same person, choose Merge: anything extra in the Gmail contact (phone numbers, emails, notes…) is copied " +
-                   "into the Outlook contact, so the phone shows that person once with everything. Nothing is deleted from Outlook. " +
+            Text = "If they're the same person, choose Merge: Outlook is the master copy, so the Gmail contact is replaced with the Outlook " +
+                   "contact's details and the phone shows that person once. Anything only the Gmail contact had is dropped (it stays in the " +
+                   "backup). Outlook itself is never changed. " +
                    "If they're different people, choose Not the same person and ContactSync won't ask again. Anything you leave undecided stays as it is.",
             Margin = new Padding(0, 4, 0, 8),
         });
@@ -215,14 +216,14 @@ internal sealed class DuplicatesForm : Form
         _outlookBox.Text = Describe(c.Outlook, labels: false);
         _gmailBox.Text = Describe(c.Gmail.Data, labels: true);
 
-        var added = c.Additions.Describe();
-        var copy = added.Count == 0
+        var dropped = c.Additions.Describe();
+        var what = c.AlreadyInGmail
+            ? "This person is already synced to Gmail, so Merge removes this extra Gmail copy (it's saved in the backup and in Google's Trash for 30 days)."
+            : "Merge makes this Gmail contact the synced copy of the Outlook contact, with Outlook's details. It keeps its photo, star and labels.";
+        var lost = dropped.Count == 0
             ? "Outlook already has everything this Gmail contact has."
-            : "Merge copies into Outlook:  " + string.Join("  ·  ", added);
-        var then = c.AlreadyInGmail
-            ? "This person is already synced to Gmail, so this extra Gmail copy is then removed (it's saved in the backup and in Google's Trash for 30 days)."
-            : "This Gmail contact then becomes the synced copy of the Outlook contact. It keeps its photo, star and labels.";
-        _outcome.Text = copy + "\n" + then;
+            : "Only in Gmail, dropped on merge:  " + string.Join("  ·  ", dropped);
+        _outcome.Text = what + "\n" + lost;
     }
 
     private static string Describe(Contact c, bool labels)

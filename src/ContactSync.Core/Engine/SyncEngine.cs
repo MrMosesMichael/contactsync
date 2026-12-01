@@ -239,7 +239,7 @@ public sealed class SyncEngine(
                 var victims = chunk.Select(d => d.Existing).ToList();
                 await target.DeleteAsync(victims, userApprovedGmailOnly: group.Key, ct).ConfigureAwait(false);
                 state.RemoveLinksByResourceName(victims.Select(v => v.ResourceName));
-                log.LogInformation(group.Key ? "Removed {Count} Gmail duplicates merged into Outlook" : "Deleted {Count} contacts from Gmail", victims.Count);
+                log.LogInformation(group.Key ? "Removed {Count} merged Gmail duplicates" : "Deleted {Count} contacts from Gmail", victims.Count);
             }
         }
 

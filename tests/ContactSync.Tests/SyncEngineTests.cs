@@ -126,9 +126,10 @@ public sealed class SyncEngineTests : IDisposable
         Assert.False(dup.AlreadyInGmail);
         Assert.Equal("555-999-0000", Assert.Single(dup.Additions.Phones).Number);
 
-        var resolved = await DuplicateResolver.ApplyAsync(_source, _state, [new ReviewChoice(dup, MatchDecisionKind.Merge)], null, NullLogger.Instance, default);
+        var outlookBefore = _source.Contacts[0];
+        var resolved = DuplicateResolver.Apply(_state, [new ReviewChoice(dup, MatchDecisionKind.Merge)], NullLogger.Instance, default);
         Assert.Equal(1, resolved.Merged);
-        Assert.Contains(_source.Contacts[0].Phones, p => p.Number == "555-999-0000"); // copied into Outlook first
+        Assert.Same(outlookBefore, _source.Contacts[0]); // Outlook is never written to
 
         var after = await Engine().RunAsync(new SyncRequest(SyncMode.DryRun), default);
         Assert.Empty(after.Duplicates);
@@ -140,7 +141,9 @@ public sealed class SyncEngineTests : IDisposable
         Assert.Equal(2, _target.People.Count); // adopted, not duplicated; the unrelated contact is untouched
         var adopted = _target.People.Single(p => p.ResourceName == "people/g1");
         Assert.Equal("o1", adopted.ManagedSourceId);
-        Assert.Equal("Robert", adopted.Data.GivenName);
+        Assert.Equal("Robert", adopted.Data.GivenName); // Outlook's details win
+        Assert.Equal("rob@example.com", Assert.Single(adopted.Data.Emails).Address);
+        Assert.DoesNotContain(adopted.Data.Phones, p => p.Number == "555-999-0000"); // Gmail-only phone dropped
         Assert.Empty(_state.GetMatchDecisions()); // done
         Assert.Equal(1, _target.BackupCount);
 
@@ -159,14 +162,15 @@ public sealed class SyncEngineTests : IDisposable
         var dup = Assert.Single(r1.Duplicates);
         Assert.True(dup.AlreadyInGmail);
 
-        await DuplicateResolver.ApplyAsync(_source, _state, [new ReviewChoice(dup, MatchDecisionKind.Merge)], null, NullLogger.Instance, default);
+        DuplicateResolver.Apply(_state, [new ReviewChoice(dup, MatchDecisionKind.Merge)], NullLogger.Instance, default);
         var r2 = await Engine().RunAsync(new SyncRequest(SyncMode.Apply), default);
 
         Assert.Equal(SyncOutcome.Applied, r2.Outcome);
         Assert.Equal(DeleteReason.MergedIntoOutlook, Assert.Single(r2.Plan.Deletes).Reason);
         var only = Assert.Single(_target.People);
         Assert.True(only.IsManaged);
-        Assert.Contains(only.Data.Phones, p => p.Number == "555 222 3333"); // came back via Outlook
+        Assert.Empty(only.Data.Phones); // the Gmail-only phone isn't copied anywhere; Outlook's copy stands
+        Assert.Empty(_source.Contacts[0].Phones);
     }
 
     [Fact]
@@ -176,7 +180,7 @@ public sealed class SyncEngineTests : IDisposable
         _target.People.Add(GmailOnly("people/g1", "Ann", "Lee", phone: "555 222 3333"));
         var dup = Assert.Single((await Engine().RunAsync(new SyncRequest(SyncMode.DryRun), default)).Duplicates);
 
-        await DuplicateResolver.ApplyAsync(_source, _state, [new ReviewChoice(dup, MatchDecisionKind.NotDuplicate)], null, NullLogger.Instance, default);
+        DuplicateResolver.Apply(_state, [new ReviewChoice(dup, MatchDecisionKind.NotDuplicate)], NullLogger.Instance, default);
 
         var r = await Engine().RunAsync(new SyncRequest(SyncMode.DryRun), default);
         Assert.Empty(r.Duplicates);
@@ -189,15 +193,6 @@ public sealed class SyncEngineTests : IDisposable
         public List<Contact> Contacts { get; } = [];
         public Task<AccountInfo> GetAccountAsync(CancellationToken ct) => Task.FromResult(new AccountInfo("ms-1", "him@company.com"));
         public Task<IReadOnlyList<Contact>> ReadAllAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<Contact>>(Contacts.ToList());
-
-        public Task AddDetailsAsync(string sourceId, ContactAdditions additions, CancellationToken ct)
-        {
-            var i = Contacts.FindIndex(c => c.SourceId == sourceId);
-            var remaining = additions.Except(Contacts[i]);
-            if (!remaining.IsEmpty)
-                Contacts[i] = ContactNormalizer.Normalize(OutlookPlacement.Plan(OutlookPlacement.SlotsOf(Contacts[i]), remaining, DateTimeOffset.Now).ApplyTo(Contacts[i]));
-            return Task.CompletedTask;
-        }
     }
 
     private sealed class FakeTarget : IContactTarget

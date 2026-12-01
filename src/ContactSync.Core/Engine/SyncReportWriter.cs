@@ -23,7 +23,7 @@ public static class SyncReportWriter
             Row(sb, "Delete", d.Reason switch
             {
                 DeleteReason.RemovedFromOutlook => "Removed from Outlook",
-                DeleteReason.MergedIntoOutlook => "Gmail duplicate merged into Outlook by you",
+                DeleteReason.MergedIntoOutlook => "Gmail duplicate you merged with its Outlook contact",
                 _ => "Duplicate synced copy",
             }, d.Existing.Data);
         sb.AppendLine();

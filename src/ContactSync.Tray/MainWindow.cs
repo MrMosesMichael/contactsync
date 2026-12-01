@@ -556,8 +556,7 @@ internal sealed class MainWindow : Form
             return;
         }
         if (!Dialogs.Confirm(this,
-                $"Forget {count} saved duplicate choice{(count == 1 ? "" : "s")}?\n\nPairs you marked as \"Not the same person\" will be suggested again. " +
-                "Details already copied into Outlook stay there.")) return;
+                $"Forget {count} saved duplicate choice{(count == 1 ? "" : "s")}?\n\nPairs you marked as \"Not the same person\" will be suggested again, and merges the sync hasn't done yet are cancelled.")) return;
         _app.Host.State.ClearMatchDecisions();
         Dialogs.Info(this, "Done. Use \"Find duplicates…\" on the Status tab to review again.");
     }

@@ -28,7 +28,7 @@ public readonly record struct MatchKey(string GmailResourceName, string SourceId
 
 public enum MatchDecisionKind
 {
-    /// <summary>Same person. The Gmail contact's extra details have been copied to Outlook; the next sync adopts or removes it.</summary>
+    /// <summary>Same person. The next sync adopts the Gmail contact (overwriting it with Outlook's details) or removes it.</summary>
     Merge,
     /// <summary>Different people. Never suggest this pair again.</summary>
     NotDuplicate,

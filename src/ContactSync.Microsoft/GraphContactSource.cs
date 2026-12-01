@@ -66,35 +66,6 @@ public sealed class GraphContactSource : IContactSource
         return result;
     }
 
-    /// <summary>
-    /// Read-modify-write of one contact: re-reads it, drops additions it already has, fills free slots, and
-    /// appends the rest to its notes. Collections are sent whole (existing entries first), since a PATCH
-    /// replaces them. Not retried: a PATCH whose response was lost might otherwise add its notes twice.
-    /// </summary>
-    public async Task AddDetailsAsync(string sourceId, ContactAdditions additions, CancellationToken ct)
-    {
-        var raw = await Retry.RunAsync("Read Outlook contact",
-            c => _graph.Me.Contacts[sourceId].GetAsync(cfg =>
-            {
-                cfg.QueryParameters.Select = GraphContactMapper.SelectFields;
-                cfg.Headers.Add("Prefer", PreferImmutableIds);
-            }, c),
-            Classify, _log, ct).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("Outlook didn't return the contact.");
-
-        var remaining = additions.Except(GraphContactMapper.ToContact(raw, folderPath: null));
-        if (remaining.IsEmpty)
-        {
-            _log.LogInformation("Merge: Outlook contact already has everything from Gmail");
-            return;
-        }
-
-        var placement = OutlookPlacement.Plan(GraphContactMapper.SlotsOf(raw), remaining, DateTimeOffset.Now);
-        var patch = GraphContactMapper.ToPatch(raw, placement);
-        await _graph.Me.Contacts[sourceId].PatchAsync(patch, cfg => cfg.Headers.Add("Prefer", PreferImmutableIds), ct).ConfigureAwait(false);
-        _log.LogInformation("Merge: added {Count} details to an Outlook contact", remaining.Describe().Count);
-    }
-
     private async Task ReadFolderAsync(ContactFolder folder, string? parentPath, List<Contact> into, CancellationToken ct)
     {
         var name = folder.DisplayName ?? "(unnamed)";

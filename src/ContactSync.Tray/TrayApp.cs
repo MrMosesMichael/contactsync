@@ -367,7 +367,7 @@ internal sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>
-    /// Shows the duplicate review and saves the decisions (copying merged details into Outlook).
+    /// Shows the duplicate review and saves the decisions. Nothing is written to Outlook.
     /// With no <paramref name="candidates"/>, runs a preview to find them first.
     /// </summary>
     public async Task ReviewDuplicatesAsync(IWin32Window owner, IReadOnlyList<DuplicateCandidate>? candidates = null, bool syncAfterwards = true)
@@ -392,14 +392,12 @@ internal sealed class TrayApp : ApplicationContext
         }
         if (choices.Count == 0) return;
 
-        var merges = choices.Count(c => c.Kind == MatchDecisionKind.Merge);
         ResolveResult result;
         try
         {
-            result = await BusyDialog.RunAsync(owner,
-                merges > 0 ? $"Saving your choices…\n\nCopying details from Gmail into {merges} Outlook contact{(merges == 1 ? "" : "s")}." : "Saving your choices…",
-                async ct => await DuplicateResolver.ApplyAsync(await Host.SourceAsync(), Host.State, choices, null, _log, ct),
-                timeout: TimeSpan.FromMinutes(30));
+            result = await BusyDialog.RunAsync(owner, "Saving your choices…",
+                ct => Task.Run(() => DuplicateResolver.Apply(Host.State, choices, _log, ct), ct),
+                timeout: TimeSpan.FromMinutes(5));
         }
         catch (OperationCanceledException)
         {
@@ -415,7 +413,7 @@ internal sealed class TrayApp : ApplicationContext
         var firstSyncApproved = Host.State.GetValue(StateKeys.FirstSyncApproved) == "true";
         var lines = new List<string>();
         if (result.Merged > 0)
-            lines.Add($"Merged {result.Merged}: their details are now in Outlook. " +
+            lines.Add($"Merged {result.Merged}: Gmail will use the Outlook details for them. " +
                       (firstSyncApproved && syncAfterwards ? "Gmail is being updated now." : "Gmail is updated when the sync runs."));
         if (result.NotDuplicates > 0)
             lines.Add($"{result.NotDuplicates} marked as different people. ContactSync won't suggest them again.");

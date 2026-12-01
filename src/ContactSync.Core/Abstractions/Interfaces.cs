@@ -14,12 +14,6 @@ public interface IContactSource
     /// a partial result would be planned as mass deletions.
     /// </summary>
     Task<IReadOnlyList<Contact>> ReadAllAsync(CancellationToken ct);
-
-    /// <summary>
-    /// Adds details to an existing contact (when a Gmail duplicate is merged into it). Never removes or
-    /// overwrites anything already there; details that don't fit the contact's fields go into its notes.
-    /// </summary>
-    Task AddDetailsAsync(string sourceId, ContactAdditions additions, CancellationToken ct);
 }
 
 /// <summary>The mirror address book (Gmail).</summary>
@@ -49,7 +43,7 @@ public interface IContactTarget
 
     /// <summary>
     /// Deletes contacts. Implementations must refuse to delete a contact that isn't managed, unless
-    /// <paramref name="userApprovedGmailOnly"/> is set: the user merged these Gmail-only duplicates into Outlook.
+    /// <paramref name="userApprovedGmailOnly"/> is set: the user merged these Gmail-only duplicates with their Outlook contacts.
     /// </summary>
     Task DeleteAsync(IReadOnlyList<TargetContact> contacts, bool userApprovedGmailOnly, CancellationToken ct);
 }

@@ -98,7 +98,7 @@ public class DuplicateMatchingTests
     }
 
     [Fact]
-    public void Additions_include_only_what_outlook_lacks()
+    public void Additions_list_only_what_outlook_lacks()
     {
         var o = Person("o1", "Ann", "Lee", email: "ann@example.com", phone: "555 010 1234") with { Notes = "Met at conference. Likes golf." };
         var g = new Contact
@@ -119,32 +119,6 @@ public class DuplicateMatchingTests
         Assert.Equal("Acme", add.Company);
         Assert.Null(add.GivenName);  // Outlook's name wins
         Assert.Null(add.Notes);      // already contained
-        Assert.True(add.Except(o with { Emails = [new("ann@home.net")], Phones = [new("5557778888", PhoneKind.Work)], Birthday = new PartialDate(1980, 5, 10), Company = "X" }).IsEmpty);
-    }
-
-    [Fact]
-    public void Placement_fills_outlook_slots_and_puts_the_rest_in_notes()
-    {
-        var slots = new OutlookSlots { Emails = 2, HasMobile = true, BusinessPhones = 2, HomePhones = 1, HasHomeAddress = true };
-        var add = new ContactAdditions
-        {
-            Emails = [new("a@x.com"), new("b@x.com")],
-            Phones = [new("111 111 1111", PhoneKind.Mobile), new("222 222 2222", PhoneKind.Work), new("333 333 3333", PhoneKind.WorkFax)],
-            Addresses = [new PostalAddress(AddressKind.Home, "1 Main St", "Town", null, null, null)],
-            Notes = "Gmail note",
-        };
-        var p = OutlookPlacement.Plan(slots, add, DateTimeOffset.Now);
-        Assert.Equal(["a@x.com"], p.Emails);
-        Assert.Null(p.MobilePhone);
-        Assert.Equal(["111 111 1111"], p.HomePhones);   // mobile taken → home
-        Assert.Empty(p.BusinessPhones);                 // business full
-        Assert.Equal("1 Main St", p.OtherAddress?.Street);
-        Assert.NotNull(p.NotesToAppend);
-        Assert.Contains("Email: b@x.com", p.NotesToAppend);
-        Assert.Contains("Phone (work): 222 222 2222", p.NotesToAppend);
-        Assert.Contains("Phone (work fax): 333 333 3333", p.NotesToAppend);
-        Assert.Contains("Gmail note", p.NotesToAppend);
-        Assert.Equal("old\n\nnew", OutlookPlacement.AppendNotes("old\n", "new"));
     }
 
     [Fact]
@@ -174,25 +148,5 @@ public class DuplicateMatchingTests
         Assert.Equal(3, plan.Merges.Count);
         Assert.Equal(0, plan.GmailOnlyCount);
         Assert.False(plan.IsHeld);
-    }
-
-    [Fact]
-    public async Task Test_mode_file_source_applies_merges()
-    {
-        var file = Path.Combine(Path.GetTempPath(), $"contactsync-{Guid.NewGuid():N}.json");
-        await File.WriteAllTextAsync(file, """[{ "sourceId": "T1", "givenName": "Ann", "surname": "Lee", "phones": [{ "number": "555 010 1234", "kind": "Mobile" }] }]""");
-        try
-        {
-            var source = new JsonFileContactSource(file);
-            var add = new ContactAdditions { Phones = [new("555 777 8888", PhoneKind.Mobile), new("555-010-1234", PhoneKind.Work)] };
-            await source.AddDetailsAsync("T1", add, default);
-            await source.AddDetailsAsync("T1", add, default); // repeat adds nothing
-
-            var c = Assert.Single(await source.ReadAllAsync(default));
-            Assert.Equal(["555 010 1234", "555 777 8888"], c.Phones.Select(p => p.Number));
-            Assert.Equal(PhoneKind.Home, c.Phones[1].Kind);
-            Assert.DoesNotContain("bestName", await File.ReadAllTextAsync(file));
-        }
-        finally { File.Delete(file); }
     }
 }
