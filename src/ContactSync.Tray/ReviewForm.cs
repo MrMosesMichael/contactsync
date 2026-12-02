@@ -28,8 +28,11 @@ internal sealed class ReviewForm : Form
         };
         Icon = TrayIcons.App;
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(820, 600);
+        // Open tall enough to show a good stretch of the list; the window can be resized or maximized for more.
+        var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Size = new Size(Math.Min(1100, screen.Width * 9 / 10), Math.Max(600, screen.Height * 85 / 100));
         MinimumSize = new Size(560, 400);
+        MaximizeBox = true;
         Padding = new Padding(12);
 
         var duplicates = result.Duplicates.Count;
@@ -64,15 +67,23 @@ internal sealed class ReviewForm : Form
         };
         banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         banner.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        banner.Controls.Add(new WrapLabel
+        // A plain label sized from the main layout: a WrapLabel would wrap to the banner's starting width,
+        // which can be tiny, and push the list down to a couple of rows.
+        var bannerText = new Label
         {
+            AutoSize = true,
             Text = $"{duplicates} Gmail contact{(duplicates == 1 ? " looks" : "s look")} like the same people as Outlook contacts. " +
                    (kind == ReviewKind.FirstSync
                        ? "Review them first, or your phone will show those people twice."
                        : "Review them so your phone shows each person once."),
             ForeColor = Color.Black,
             Anchor = AnchorStyles.Left,
-        }, 0, 0);
+        };
+        void FitBanner() => bannerText.MaximumSize =
+            new Size(Math.Max(200, layout.ClientSize.Width - reviewDuplicates.PreferredSize.Width - banner.Padding.Horizontal - 40), 0);
+        layout.Resize += (_, _) => FitBanner();
+        FitBanner();
+        banner.Controls.Add(bannerText, 0, 0);
         banner.Controls.Add(reviewDuplicates, 1, 0);
         layout.Controls.Add(banner);
 
@@ -85,7 +96,7 @@ internal sealed class ReviewForm : Form
             list.Items.Add(Row("Remove", d.Existing.Data, d.Reason switch
             {
                 DeleteReason.RemovedFromOutlook => "No longer in Outlook",
-                DeleteReason.MergedIntoOutlook => "Duplicate you merged; its details are already in Outlook",
+                DeleteReason.MergedIntoOutlook => "Duplicate you merged; the Outlook contact already has its synced copy",
                 _ => "Extra copy of the same contact",
             }));
         foreach (var u in plan.Updates)

@@ -28,7 +28,7 @@ internal sealed class MainWindow : Form
     private readonly Button _syncNow = new() { Text = "Sync now", AutoSize = true };
     private readonly Button _fix = new() { AutoSize = true, Visible = false };
     private readonly Button _duplicates = new() { Text = "Find duplicates…", AutoSize = true };
-    private readonly ListView _runs = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
+    private readonly ListView _runs = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = true };
 
     // Accounts
     private readonly Label _msStatus = new WrapLabel { Text = "…" };
@@ -157,6 +157,7 @@ internal sealed class MainWindow : Form
         _runs.Columns.Add("Type", 70);
         _runs.Columns.Add("Result", 150);
         _runs.Columns.Add("Details", 360);
+        MakeCopyable(_runs);
         while (layout.RowStyles.Count < layout.Controls.Count) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // the activity list takes the spare height
         layout.Controls.Add(_runs);
@@ -203,6 +204,30 @@ internal sealed class MainWindow : Form
         _duplicates.Text = duplicates > 0 ? $"Review {duplicates} possible duplicate{(duplicates == 1 ? "" : "s")}…" : "Find duplicates…";
         _duplicates.Enabled = !status.IsRunning;
         if (!status.IsRunning && Visible) RefreshRuns();
+    }
+
+    /// <summary>Ctrl+C / right-click Copy copies the selected rows as tab-separated text; Ctrl+A selects all.</summary>
+    private static void MakeCopyable(ListView list)
+    {
+        void Copy(IEnumerable<ListViewItem> rows)
+        {
+            var text = string.Join(Environment.NewLine, rows.Select(r =>
+                string.Join('\t', r.SubItems.Cast<ListViewItem.ListViewSubItem>().Select(s => s.Text))));
+            if (text.Length > 0) Clipboard.SetText(text);
+        }
+
+        list.KeyDown += (_, e) =>
+        {
+            if (e.Control && e.KeyCode == Keys.C) { Copy(list.SelectedItems.Cast<ListViewItem>()); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.A) { foreach (ListViewItem i in list.Items) i.Selected = true; e.Handled = true; }
+        };
+
+        var copy = new ToolStripMenuItem("Copy", null, (_, _) => Copy(list.SelectedItems.Cast<ListViewItem>())) { ShortcutKeyDisplayString = "Ctrl+C" };
+        var copyAll = new ToolStripMenuItem("Copy all", null, (_, _) => Copy(list.Items.Cast<ListViewItem>()));
+        var menu = new ContextMenuStrip();
+        menu.Items.AddRange([copy, copyAll]);
+        menu.Opening += (_, _) => copy.Enabled = list.SelectedItems.Count > 0;
+        list.ContextMenuStrip = menu;
     }
 
     private void RefreshRuns()
