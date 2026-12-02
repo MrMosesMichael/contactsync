@@ -76,11 +76,19 @@ public static class DuplicateMatcher
             var gName = NameMatching.KeyOf(g.Data);
             var sharedEmail = new Dictionary<int, string>();
             var sharedPhone = new Dictionary<int, string>();
+            var personalPhone = new HashSet<int>(); // pairs sharing a number that isn't an office line
             var nameHits = new HashSet<int>();
             foreach (var e in g.Data.Emails)
                 if (byEmail.TryGetValue(e.Address, out var hits)) foreach (var i in hits) sharedEmail.TryAdd(i, e.Address);
             foreach (var p in g.Data.Phones)
-                if (PhoneMatching.Key(p.Number) is { } k && byPhone.TryGetValue(k, out var hits)) foreach (var i in hits) sharedPhone.TryAdd(i, p.Number);
+            {
+                if (PhoneMatching.Key(p.Number) is not { } k || !byPhone.TryGetValue(k, out var hits)) continue;
+                foreach (var i in hits)
+                {
+                    sharedPhone.TryAdd(i, p.Number);
+                    if (!IsOfficeLine(k, p, outlook[i], hits.Count)) personalPhone.Add(i);
+                }
+            }
             foreach (var k in NameLookupKeys(gName))
                 if (byName.TryGetValue(k, out var hits)) nameHits.UnionWith(hits);
 
@@ -96,6 +104,8 @@ public static class DuplicateMatcher
                 var hasEmail = sharedEmail.TryGetValue(i, out var email);
                 var hasPhone = sharedPhone.TryGetValue(i, out var phone);
                 if (!hasEmail && !hasPhone && relation is not (NameRelation.Same or NameRelation.Similar)) continue;
+                // Colleagues share the office number: a shared office line alone doesn't make different names one person.
+                if (!hasEmail && relation is NameRelation.Different && !personalPhone.Contains(i)) continue;
 
                 var reasons = new List<string>();
                 if (hasEmail) reasons.Add($"Same email ({email})");
@@ -137,6 +147,17 @@ public static class DuplicateMatcher
             .ThenBy(c => c.Outlook.BestName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
     }
+
+    /// <summary>
+    /// A shared number that says nothing about who the person is: marked Work, Main or Work fax on either side, or
+    /// on more than one Outlook contact (a switchboard everyone at a company lists).
+    /// </summary>
+    private static bool IsOfficeLine(string key, PhoneNumber gmailPhone, Contact outlook, int outlookContactsWithIt) =>
+        outlookContactsWithIt > 1
+        || IsOfficeKind(gmailPhone.Kind)
+        || outlook.Phones.Any(p => IsOfficeKind(p.Kind) && PhoneMatching.Key(p.Number) == key);
+
+    private static bool IsOfficeKind(PhoneKind kind) => kind is PhoneKind.Work or PhoneKind.Main or PhoneKind.WorkFax;
 
     /// <summary>Both have emails (or both have phones) and none are shared: likely two people with the same name.
     /// Only called for pairs with no shared email or phone.</summary>

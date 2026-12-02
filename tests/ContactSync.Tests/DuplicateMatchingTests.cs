@@ -93,8 +93,30 @@ public class DuplicateMatchingTests
         Assert.Equal("o2", d.Outlook.SourceId);
 
         var notTom = new MatchDecision("people/1", "o2", MatchDecisionKind.NotDuplicate, DateTimeOffset.UtcNow);
-        var next = Assert.Single(DuplicateMatcher.Find([office, tom], [g], [notTom]));
-        Assert.Equal("o1", next.Outlook.SourceId);
+        // The only other link is the office number both Outlook contacts list, and the names differ: no suggestion.
+        Assert.Empty(DuplicateMatcher.Find([office, tom], [g], [notTom]));
+    }
+
+    [Fact]
+    public void Shared_office_line_with_different_names_is_not_a_duplicate()
+    {
+        static Contact With(Contact c, PhoneKind kind) => c with { Phones = [new(c.Phones[0].Number, kind)] };
+        var ann = With(Person("o1", "Ann", "Lee", phone: "555 010 1234"), PhoneKind.Work);
+        var bob = Gmail("people/1", Person("x", "Bob", "Hall", phone: "(555) 010-1234"));
+
+        // Work number on the Outlook side, different names: colleagues, not a duplicate.
+        Assert.Empty(DuplicateMatcher.Find([ann], [bob], []));
+        // Work number on the Gmail side only.
+        var annMobile = Person("o1", "Ann", "Lee", phone: "555 010 1234");
+        Assert.Empty(DuplicateMatcher.Find([annMobile], [Gmail("people/1", With(bob.Data, PhoneKind.Work))], []));
+        // A number two Outlook contacts share is a switchboard, whatever it's marked.
+        var cat = Person("o2", "Cat", "Moss", phone: "555-010-1234");
+        Assert.Empty(DuplicateMatcher.Find([annMobile, cat], [bob], []));
+        // A shared mobile with different names is still worth a look.
+        Assert.Equal(MatchStrength.Possible, Assert.Single(DuplicateMatcher.Find([annMobile], [bob], [])).Strength);
+        // Same name plus a shared office line is still a likely duplicate.
+        var ann2 = Gmail("people/2", Person("x", "Ann", "Lee", phone: "555.010.1234"));
+        Assert.Equal(MatchStrength.Likely, Assert.Single(DuplicateMatcher.Find([ann], [ann2], [])).Strength);
     }
 
     [Fact]
