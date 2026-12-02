@@ -21,6 +21,19 @@ namespace ContactSync.Google;
 public sealed class GooglePeopleTarget : IContactTarget
 {
     public const string ManagedLabel = "From Outlook";
+
+    /// <summary>
+    /// Names of Gmail's built-in groups. Outlook contacts imported from a Google export carry them as categories;
+    /// as labels they'd only make confusing look-alikes ("starred" next to the real star), and every synced
+    /// contact is in My Contacts anyway. So they're never created or applied as labels.
+    /// </summary>
+    public static readonly IReadOnlySet<string> ReservedLabels =
+        new HashSet<string>(["myContacts", "My Contacts", "starred"], StringComparer.OrdinalIgnoreCase);
+
+    // Gmail can take a moment to make a new label usable: a write that refers to it straight away may get 404
+    // "Requested entity was not found". Writes soon after creating a label retry 404s with backoff.
+    private static readonly TimeSpan NewLabelSettleTime = TimeSpan.FromMinutes(5);
+    private DateTimeOffset? _labelsCreatedUtc;
     private const int PageSize = 1000;
 
     private readonly GoogleAuth _auth;
@@ -137,12 +150,13 @@ public sealed class GooglePeopleTarget : IContactTarget
 
         foreach (var label in desiredLabels.Append(ManagedLabel).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (_groupByName.ContainsKey(label)) continue;
+            if (ReservedLabels.Contains(label) || _groupByName.ContainsKey(label)) continue;
             var created = await Call($"Create label '{label}'",
                 c => svc.ContactGroups.Create(new CreateContactGroupRequest { ContactGroup = new ContactGroup { Name = label } }).ExecuteAsync(c),
                 ct).ConfigureAwait(false);
             _groupByName[label] = created.ResourceName;
             _nameByGroup[created.ResourceName] = label;
+            _labelsCreatedUtc = DateTimeOffset.UtcNow;
             _log.LogInformation("Created Gmail label {Label}", label);
         }
 
@@ -176,6 +190,7 @@ public sealed class GooglePeopleTarget : IContactTarget
         if (_groupByName.TryGetValue(ManagedLabel, out var managed)) Add(managed);
         foreach (var label in desired.Labels)
         {
+            if (ReservedLabels.Contains(label)) continue;
             if (_groupByName.TryGetValue(label, out var g)) Add(g);
             else _log.LogWarning("Label {Label} doesn't exist in Gmail; skipping it for {Contact}", label, desired.BestName);
         }
@@ -193,7 +208,7 @@ public sealed class GooglePeopleTarget : IContactTarget
         };
         // No retry on network errors: if Google applied the batch and only the response was lost, a retry
         // would duplicate it. (The next run would remove duplicates by marker anyway, but avoid the churn.)
-        var response = await Call("Create Gmail contacts", c => svc.People.BatchCreateContacts(request).ExecuteAsync(c), ct, retryNetworkErrors: false).ConfigureAwait(false);
+        var response = await Call("Create Gmail contacts", c => svc.People.BatchCreateContacts(request).ExecuteAsync(c), ct, retryNetworkErrors: false, retryNotFound: LabelsJustCreated).ConfigureAwait(false);
         return (response.CreatedPeople ?? []).Where(r => r.Person is not null).Select(r => PersonMapper.ToTarget(r.Person, _nameByGroup)).ToList();
     }
 
@@ -215,7 +230,7 @@ public sealed class GooglePeopleTarget : IContactTarget
             UpdateMask = PersonMapper.OwnedFields,
             ReadMask = PersonMapper.ReadMask,
         };
-        var response = await Call("Update Gmail contacts", c => svc.People.BatchUpdateContacts(request).ExecuteAsync(c), ct).ConfigureAwait(false);
+        var response = await Call("Update Gmail contacts", c => svc.People.BatchUpdateContacts(request).ExecuteAsync(c), ct, retryNotFound: LabelsJustCreated).ConfigureAwait(false);
         return (response.UpdateResult ?? new Dictionary<string, PersonResponse>())
             .Values
             .Where(r => r.Person is not null)
@@ -258,11 +273,16 @@ public sealed class GooglePeopleTarget : IContactTarget
         return [jsonPath, vcfPath];
     }
 
-    private Task<T> Call<T>(string operation, Func<CancellationToken, Task<T>> action, CancellationToken ct, bool retryNetworkErrors = true) =>
-        TranslateAuthErrors(() => Retry.RunAsync(operation, action, ex => Classify(ex, retryNetworkErrors), _log, ct));
+    private bool LabelsJustCreated => _labelsCreatedUtc is { } t && DateTimeOffset.UtcNow - t < NewLabelSettleTime;
 
-    private static TimeSpan? Classify(Exception ex, bool retryNetworkErrors) => ex switch
+    // retryNotFound is safe for batch writes: a 404 rejects the whole request, so nothing was written.
+    private Task<T> Call<T>(string operation, Func<CancellationToken, Task<T>> action, CancellationToken ct,
+        bool retryNetworkErrors = true, bool retryNotFound = false) =>
+        TranslateAuthErrors(() => Retry.RunAsync(operation, action, ex => Classify(ex, retryNetworkErrors, retryNotFound), _log, ct));
+
+    private static TimeSpan? Classify(Exception ex, bool retryNetworkErrors, bool retryNotFound) => ex switch
     {
+        GoogleApiException { HttpStatusCode: HttpStatusCode.NotFound } when retryNotFound => TimeSpan.Zero,
         GoogleApiException { HttpStatusCode: HttpStatusCode.TooManyRequests } => TimeSpan.FromSeconds(30),
         GoogleApiException { HttpStatusCode: HttpStatusCode.InternalServerError or HttpStatusCode.BadGateway
             or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout } => TimeSpan.Zero,
