@@ -13,6 +13,7 @@ namespace ContactSync.Core.Planning;
 ///  - A plan that deletes an unusual share of managed contacts is held, not executed.
 ///  - A Gmail-only contact is only ever touched after the user merged it into an Outlook contact:
 ///    it's adopted as that contact's synced copy, or removed if a synced copy already exists.
+///  - An Outlook contact that still exists but left the sync scope only unlinks its Gmail copy; nothing is deleted.
 /// </summary>
 public static class SyncPlanner
 {
@@ -22,7 +23,8 @@ public static class SyncPlanner
         IReadOnlyDictionary<string, LinkState> links,
         SafetyOptions safety,
         bool allowLargeDeletes = false,
-        IReadOnlyCollection<MatchDecision>? decisions = null)
+        IReadOnlyCollection<MatchDecision>? decisions = null,
+        IReadOnlySet<string>? outOfScopeSourceIds = null)
     {
         var warnings = new List<string>();
         var creates = new List<CreateOp>();
@@ -99,8 +101,12 @@ public static class SyncPlanner
             }
         }
 
+        var gmailUnlinks = managedBySource
+            .Where(kv => !seenSource.Contains(kv.Key) && outOfScopeSourceIds?.Contains(kv.Key) == true)
+            .Select(kv => kv.Value)
+            .ToList();
         var removed = managedBySource
-            .Where(kv => !seenSource.Contains(kv.Key))
+            .Where(kv => !seenSource.Contains(kv.Key) && outOfScopeSourceIds?.Contains(kv.Key) != true)
             .Select(kv => new DeleteOp(kv.Value, DeleteReason.RemovedFromOutlook))
             .ToList();
         deletes.AddRange(removed);
@@ -111,7 +117,8 @@ public static class SyncPlanner
         string? hold = null;
         if (!allowLargeDeletes)
         {
-            if (source.Count == 0 && managedCount > 0)
+            // An empty list is suspicious only if Outlook really returned nothing, not when everything is out of scope.
+            if (source.Count == 0 && (outOfScopeSourceIds?.Count ?? 0) == 0 && managedCount > 0)
             {
                 hold = $"Outlook returned no contacts, but {managedCount} synced contacts exist in Gmail. This usually means a sign-in or permissions problem, not a real deletion.";
             }
@@ -123,7 +130,7 @@ public static class SyncPlanner
             }
         }
 
-        return new SyncPlan(creates, updates, deletes, unchanged, managedCount, gmailOnly, warnings, hold) { Merges = merges };
+        return new SyncPlan(creates, updates, deletes, unchanged, managedCount, gmailOnly, warnings, hold) { Merges = merges, GmailUnlinks = gmailUnlinks };
 
         void RemoveMerged(IEnumerable<MatchDecision> extra)
         {

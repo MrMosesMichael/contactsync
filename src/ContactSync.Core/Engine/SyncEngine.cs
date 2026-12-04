@@ -48,6 +48,9 @@ public static class StateKeys
     public const string LastBackupUtc = "lastBackupUtc";
     public const string LastSuccessUtc = "lastSuccessUtc";
     public const string OwnedLabels = "ownedLabels";
+    /// <summary><see cref="SyncSettings.Signature"/> of the settings the user last approved a sync preview for.</summary>
+    public const string ApprovedSignature = "approvedSyncSignature";
+    public const string LastOutlookBackupUtc = "lastOutlookBackupUtc";
 }
 
 public sealed class SyncEngine(
@@ -87,34 +90,86 @@ public sealed class SyncEngine(
         var gAccount = await target.GetAccountAsync(ct).ConfigureAwait(false);
         CheckBinding(AccountKind.Microsoft, StateKeys.MicrosoftAccountId, StateKeys.MicrosoftAccountName, msAccount, bind: apply);
         CheckBinding(AccountKind.Google, StateKeys.GoogleAccountId, StateKeys.GoogleAccountName, gAccount, bind: apply);
-        log.LogInformation("Syncing Outlook ({Ms}) → Gmail ({Google}), mode {Mode}", msAccount.DisplayName, gAccount.DisplayName, request.Mode);
+        var sync = settings.Sync;
+        log.LogInformation(sync.Direction switch
+        {
+            SyncDirection.GmailToOutlook => "Syncing Gmail ({Google}) → Outlook ({Ms}), mode {Mode}",
+            SyncDirection.TwoWay => "Syncing Outlook ({Ms}) ⇄ Gmail ({Google}), mode {Mode}",
+            _ => "Syncing Outlook ({Ms}) → Gmail ({Google}), mode {Mode}",
+        }, sync.Direction == SyncDirection.GmailToOutlook ? gAccount.DisplayName : msAccount.DisplayName,
+           sync.Direction == SyncDirection.GmailToOutlook ? msAccount.DisplayName : gAccount.DisplayName, request.Mode);
 
         // 2. Read both sides completely.
-        var outlook = await source.ReadAllAsync(ct).ConfigureAwait(false);
+        var outlookAll = await source.ReadAllAsync(ct).ConfigureAwait(false);
         var gmail = await target.ReadAllAsync(ct).ConfigureAwait(false);
-        log.LogInformation("Read {Outlook} Outlook contacts and {Gmail} Gmail contacts", outlook.Count, gmail.Count);
+        log.LogInformation("Read {Outlook} Outlook contacts and {Gmail} Gmail contacts", outlookAll.Count, gmail.Count);
 
-        // 3. Plan, and look for Gmail-only contacts that may be the same people as Outlook contacts.
+        // 3. Plan, and look for contacts on the receiving side that may be the same people.
         var links = state.GetLinks();
         var decisions = state.GetMatchDecisions();
-        var plan = SyncPlanner.Plan(outlook, gmail, links, settings.Safety, request.AllowLargeDeletes, decisions);
+        SyncPlan plan;
+        IReadOnlyList<DuplicateCandidate> duplicates;
+        IReadOnlyList<Contact> outlook = outlookAll;
+        switch (sync.Direction)
+        {
+            case SyncDirection.OutlookToGmail:
+            {
+                IReadOnlySet<string>? outOfScope = null;
+                if (sync.OutlookScope.Mode != ScopeMode.All)
+                {
+                    outlook = outlookAll.Where(sync.OutlookScope.Includes).ToList();
+                    outOfScope = outlookAll.Where(c => !sync.OutlookScope.Includes(c)).Select(c => c.SourceId).ToHashSet(StringComparer.Ordinal);
+                    log.LogInformation("{InScope} of {All} Outlook contacts are in the sync scope", outlook.Count, outlookAll.Count);
+                }
+                plan = SyncPlanner.Plan(outlook, gmail, links, settings.Safety, request.AllowLargeDeletes, decisions, outOfScope);
+                duplicates = DuplicateMatcher.Find(outlook, gmail, decisions);
+                break;
+            }
+            case SyncDirection.GmailToOutlook:
+            {
+                plan = MirrorToOutlookPlanner.Plan(outlookAll, gmail, links, sync.GmailScope, settings.Safety, request.AllowLargeDeletes, decisions);
+                var pairing = Pairing.Build(outlookAll, gmail, links);
+                var incoming = pairing.UnpairedGmail.Where(g => sync.GmailScope.Includes(g.Data)).Select(g => g with { ManagedSourceId = null }).ToList();
+                duplicates = DuplicateMatcher.Find(pairing.UnpairedOutlook, incoming, decisions);
+                break;
+            }
+            default:
+                throw new NotSupportedException("Two-way sync isn't available in this version yet.");
+        }
         foreach (var w in plan.Warnings) log.LogWarning("{Warning}", w);
         log.LogInformation("Plan: {Summary}", plan.Summary);
-        var duplicates = DuplicateMatcher.Find(outlook, gmail, decisions);
         if (duplicates.Count > 0)
             log.LogInformation("{Count} possible duplicates to review ({Likely} likely)", duplicates.Count, duplicates.Count(d => d.Strength == MatchStrength.Likely));
 
-        var result = await DecideAndExecuteAsync(request, plan, outlook, gmail, links, decisions, ct).ConfigureAwait(false);
+        var result = await DecideAndExecuteAsync(request, plan, outlook, outlookAll, gmail, links, decisions, ct).ConfigureAwait(false);
         return result with { Duplicates = duplicates };
     }
 
+    /// <summary>Whether the user approved a sync with the current settings. An install approved before sync settings
+    /// existed counts as approved for the defaults (Outlook → Gmail, everything in scope).</summary>
+    private bool IsApproved() => IsApproved(state, settings.Sync);
+
+    /// <inheritdoc cref="IsApproved()"/>
+    public static bool IsApproved(ISyncStateStore state, SyncSettings sync)
+    {
+        if (state.GetValue(StateKeys.FirstSyncApproved) != "true") return false;
+        var approved = state.GetValue(StateKeys.ApprovedSignature) ?? new SyncSettings().Signature();
+        return approved == sync.Signature();
+    }
+
+    private void MarkApproved()
+    {
+        state.SetValue(StateKeys.FirstSyncApproved, "true");
+        state.SetValue(StateKeys.ApprovedSignature, settings.Sync.Signature());
+    }
+
     private async Task<SyncResult> DecideAndExecuteAsync(
-        SyncRequest request, SyncPlan plan, IReadOnlyList<Contact> outlook, IReadOnlyList<TargetContact> gmail,
+        SyncRequest request, SyncPlan plan, IReadOnlyList<Contact> outlook, IReadOnlyList<Contact> outlookAll, IReadOnlyList<TargetContact> gmail,
         IReadOnlyDictionary<string, LinkState> links, IReadOnlyList<MatchDecision> decisions, CancellationToken ct)
     {
         var apply = request.Mode == SyncMode.Apply;
 
-        var firstSyncApproved = state.GetValue(StateKeys.FirstSyncApproved) == "true";
+        var firstSyncApproved = IsApproved();
 
         if (plan.IsHeld)
         {
@@ -131,13 +186,16 @@ public sealed class SyncEngine(
             return new SyncResult(SyncOutcome.NeedsFirstSyncApproval, plan, WriteReport(plan, "first-sync"), [], TimeSpan.Zero);
         }
 
+        if (settings.Sync.Direction != SyncDirection.OutlookToGmail)
+            return await ExecuteOutlookAsync(request, plan, outlookAll, firstSyncApproved, ct).ConfigureAwait(false);
+
         // Heal local state from the markers on Google, so EditedInGmail detection works after a lost DB.
         HealLinks(gmail, links);
         ForgetStaleMerges(gmail, decisions);
 
         if (!plan.HasChanges)
         {
-            if (!firstSyncApproved) state.SetValue(StateKeys.FirstSyncApproved, "true");
+            MarkApproved();
             return new SyncResult(SyncOutcome.NoChanges, plan, null, [], TimeSpan.Zero);
         }
 
@@ -147,10 +205,96 @@ public sealed class SyncEngine(
 
         // 5. Execute.
         await ExecuteAsync(plan, outlook, ct).ConfigureAwait(false);
-        if (!firstSyncApproved) state.SetValue(StateKeys.FirstSyncApproved, "true");
+        MarkApproved();
 
         return new SyncResult(SyncOutcome.Applied, plan, null, backups, TimeSpan.Zero);
     }
+
+    /// <summary>Gmail → Outlook. Each write updates the local link record straight away, so an interrupted run
+    /// leaves consistent state and the next run carries on.</summary>
+    private async Task<SyncResult> ExecuteOutlookAsync(SyncRequest request, SyncPlan plan, IReadOnlyList<Contact> outlookAll, bool approved, CancellationToken ct)
+    {
+        var writer = source as IWritableContactSource
+                     ?? throw new InvalidOperationException("This Outlook connection can't write contacts.");
+        var o = plan.Outlook;
+
+        if (!plan.HasChanges)
+        {
+            await ApplyLinkOpsAsync(writer, o.Links, ct).ConfigureAwait(false);
+            MarkApproved();
+            return new SyncResult(SyncOutcome.NoChanges, plan, null, [], TimeSpan.Zero);
+        }
+
+        var backups = BackupOutlookIfDue(outlookAll, force: !approved || request.AllowLargeDeletes || o.Deletes.Count > 0 || plan.Merges.Count > 0);
+
+        foreach (var d in o.Deletes)
+        {
+            await writer.DeleteAsync(d.Existing.SourceId, ct).ConfigureAwait(false);
+            state.RemoveLinksBySourceId([d.Existing.SourceId]);
+        }
+        if (o.Deletes.Count > 0) log.LogInformation("Deleted {Count} contacts from Outlook", o.Deletes.Count);
+
+        foreach (var u in o.Updates)
+        {
+            var stored = await writer.UpdateAsync(u.Existing.SourceId, u.Desired, u.Gmail.ResourceName, ct).ConfigureAwait(false);
+            state.UpsertLinks([OutlookLink(stored.SourceId, u.Gmail.ResourceName, u.Hash, stored)]);
+        }
+        if (o.Updates.Count > 0)
+            log.LogInformation("Updated {Count} Outlook contacts ({Edited} had been edited in Outlook, {Adopted} existing Outlook contacts linked)",
+                o.Updates.Count, o.Updates.Count(u => u.Reason == UpdateReason.EditedInOutlook), o.Updates.Count(u => u.Reason == UpdateReason.Adopted));
+
+        foreach (var c in o.Creates)
+        {
+            var stored = await writer.CreateAsync(c.Desired, c.Gmail.ResourceName, folderId: null, ct).ConfigureAwait(false);
+            state.UpsertLinks([OutlookLink(stored.SourceId, c.Gmail.ResourceName, c.Hash, stored)]);
+        }
+        if (o.Creates.Count > 0) log.LogInformation("Created {Count} Outlook contacts", o.Creates.Count);
+
+        foreach (var u in o.Unlinks)
+        {
+            await writer.SetLinkAsync(u.SourceId, null, ct).ConfigureAwait(false);
+            state.RemoveLinksBySourceId([u.SourceId]);
+        }
+        if (o.Unlinks.Count > 0) log.LogInformation("Stopped syncing {Count} Outlook contacts whose Gmail contact left the sync scope", o.Unlinks.Count);
+
+        await ApplyLinkOpsAsync(writer, o.Links, ct).ConfigureAwait(false);
+        if (plan.Merges.Count > 0) state.RemoveMatchDecisions(plan.Merges.Select(m => m.Decision));
+        MarkApproved();
+        return new SyncResult(SyncOutcome.Applied, plan, null, backups, TimeSpan.Zero);
+    }
+
+    private async Task ApplyLinkOpsAsync(IWritableContactSource writer, IReadOnlyList<OutlookLinkOp> ops, CancellationToken ct)
+    {
+        foreach (var l in ops)
+        {
+            if (l.SetMarker) await writer.SetLinkAsync(l.Outlook.SourceId, l.Gmail.ResourceName, ct).ConfigureAwait(false);
+            state.UpsertLinks([OutlookLink(l.Outlook.SourceId, l.Gmail.ResourceName, l.Hash, l.Outlook)]);
+        }
+    }
+
+    private static LinkState OutlookLink(string outlookId, string gmailName, string hash, Contact storedOutlook) =>
+        new(outlookId, gmailName, hash, GmailHash: null, DateTimeOffset.UtcNow, BaseJson: null, OutlookHash: MirrorToOutlookPlanner.Hash(storedOutlook));
+
+    /// <summary>Saves every Outlook contact (as read at the start of this run) before ContactSync changes Outlook.</summary>
+    private IReadOnlyList<string> BackupOutlookIfDue(IReadOnlyList<Contact> outlook, bool force)
+    {
+        var last = DateTimeOffset.TryParse(state.GetValue(StateKeys.LastOutlookBackupUtc), out var t) ? t : (DateTimeOffset?)null;
+        var due = force || last is null || DateTimeOffset.UtcNow - last > TimeSpan.FromDays(settings.BackupIntervalDays);
+        if (!due) return [];
+
+        var dir = Path.Combine(paths.BackupsDir, DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss") + "-outlook");
+        Directory.CreateDirectory(dir);
+        var json = Path.Combine(dir, "outlook-contacts.json");
+        File.WriteAllText(json, JsonSerializer.Serialize(outlook, BackupJson));
+        var vcf = Path.Combine(dir, "outlook-contacts.vcf");
+        File.WriteAllText(vcf, VCardWriter.Write(outlook));
+        state.SetValue(StateKeys.LastOutlookBackupUtc, DateTimeOffset.UtcNow.ToString("O"));
+        log.LogInformation("Backed up {Count} Outlook contacts to {Dir}", outlook.Count, dir);
+        Prune(paths.BackupsDir, settings.BackupsToKeep * 2, directories: true);
+        return [json, vcf];
+    }
+
+    private static readonly JsonSerializerOptions BackupJson = new() { WriteIndented = true };
 
     private void CheckBinding(AccountKind kind, string idKey, string nameKey, AccountInfo actual, bool bind)
     {
@@ -187,6 +331,7 @@ public sealed class SyncEngine(
         state.ClearLinks();
         state.ClearMatchDecisions();
         state.SetValue(StateKeys.FirstSyncApproved, null);
+        state.SetValue(StateKeys.ApprovedSignature, null);
     }
 
     private void HealLinks(IReadOnlyList<TargetContact> gmail, IReadOnlyDictionary<string, LinkState> links)
@@ -230,6 +375,13 @@ public sealed class SyncEngine(
             state.UpsertLinks(updated.Where(t => t.IsManaged).Select(ToLink));
             log.LogInformation("Updated {Count} contacts ({Edited} had been edited in Gmail, {Adopted} existing Gmail contacts linked)",
                 updated.Count, chunk.Count(u => u.Reason == UpdateReason.EditedInGmail), chunk.Count(u => u.Reason == UpdateReason.Adopted));
+        }
+
+        foreach (var chunk in plan.GmailUnlinks.Chunk(batch))
+        {
+            await target.UnlinkAsync(chunk, ct).ConfigureAwait(false);
+            state.RemoveLinksByResourceName(chunk.Select(t => t.ResourceName));
+            log.LogInformation("Stopped syncing {Count} Gmail contacts whose Outlook contact left the sync scope", chunk.Length);
         }
 
         foreach (var group in plan.Deletes.GroupBy(d => d.Reason == DeleteReason.MergedIntoOutlook))

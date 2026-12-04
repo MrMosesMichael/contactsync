@@ -69,6 +69,10 @@ public interface IContactTarget
     /// <paramref name="userApprovedGmailOnly"/> is set: the user merged these Gmail-only duplicates with their Outlook contacts.
     /// </summary>
     Task DeleteAsync(IReadOnlyList<TargetContact> contacts, bool userApprovedGmailOnly, CancellationToken ct);
+
+    /// <summary>Stops syncing these contacts without deleting them: removes ContactSync's marker and the labels it
+    /// manages, so each becomes an ordinary Gmail contact.</summary>
+    Task UnlinkAsync(IReadOnlyList<TargetContact> contacts, CancellationToken ct);
 }
 
 /// <summary>Persisted sync state. Everything here can be rebuilt from the clientData markers on Google contacts.</summary>
@@ -77,6 +81,7 @@ public interface ISyncStateStore
     IReadOnlyDictionary<string, LinkState> GetLinks();
     void UpsertLinks(IEnumerable<LinkState> links);
     void RemoveLinksByResourceName(IEnumerable<string> resourceNames);
+    void RemoveLinksBySourceId(IEnumerable<string> sourceIds);
     void ClearLinks();
 
     IReadOnlyList<MatchDecision> GetMatchDecisions();

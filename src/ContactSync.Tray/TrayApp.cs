@@ -314,7 +314,7 @@ internal sealed class TrayApp : ApplicationContext
             result = await PreviewAsync(owner);
             if (result is null) return;
 
-            var firstSyncApproved = Host.State.GetValue(StateKeys.FirstSyncApproved) == "true";
+            var firstSyncApproved = SyncEngine.IsApproved(Host.State, Host.Settings.Sync);
             kind = result.Outcome == SyncOutcome.Held ? ReviewKind.Held
                 : !firstSyncApproved ? ReviewKind.FirstSync
                 : ReviewKind.Preview;
@@ -410,7 +410,7 @@ internal sealed class TrayApp : ApplicationContext
             return;
         }
 
-        var firstSyncApproved = Host.State.GetValue(StateKeys.FirstSyncApproved) == "true";
+        var firstSyncApproved = SyncEngine.IsApproved(Host.State, Host.Settings.Sync);
         var lines = new List<string>();
         if (result.Merged > 0)
             lines.Add($"Merged {result.Merged}: Gmail will use the Outlook details for them. " +
@@ -505,7 +505,7 @@ internal sealed class TrayApp : ApplicationContext
     /// <summary>App registrations entered and the first sync approved.</summary>
     public bool IsSetUp =>
         (Host.Settings.Microsoft.IsConfigured || IsTestMode) && Host.Settings.Google.IsConfigured
-        && Host.State.GetValue(StateKeys.FirstSyncApproved) == "true";
+        && SyncEngine.IsApproved(Host.State, Host.Settings.Sync);
 
     private void Greet(bool background)
     {

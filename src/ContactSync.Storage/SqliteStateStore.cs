@@ -173,6 +173,22 @@ public sealed class SqliteStateStore : ISyncStateStore
         tx.Commit();
     }
 
+    public void RemoveLinksBySourceId(IEnumerable<string> sourceIds)
+    {
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM links WHERE source_id = $s;";
+        var p = cmd.Parameters.Add("$s", SqliteType.Text);
+        foreach (var id in sourceIds)
+        {
+            p.Value = id;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
     public void ClearLinks() => Exec("DELETE FROM links;");
 
     public IReadOnlyList<MatchDecision> GetMatchDecisions()

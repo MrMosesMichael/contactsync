@@ -292,9 +292,18 @@ internal sealed class MainWindow : Form
         var cts = _accountCheck = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var state = _app.Host.State;
 
-        _firstSyncStatus.Text = state.GetValue(StateKeys.FirstSyncApproved) == "true"
-            ? $"Done. Syncing {state.GetValue(StateKeys.MicrosoftAccountName) ?? "Outlook"} → {state.GetValue(StateKeys.GoogleAccountName) ?? "Gmail"}."
-            : "Not done yet. Connect both accounts, then preview what will be copied and approve it.";
+        var outlookName = state.GetValue(StateKeys.MicrosoftAccountName) ?? "Outlook";
+        var gmailName = state.GetValue(StateKeys.GoogleAccountName) ?? "Gmail";
+        _firstSyncStatus.Text = SyncEngine.IsApproved(state, _app.Host.Settings.Sync)
+            ? _app.Host.Settings.Sync.Direction switch
+            {
+                SyncDirection.GmailToOutlook => $"Done. Syncing {gmailName} → {outlookName}.",
+                SyncDirection.TwoWay => $"Done. Syncing {outlookName} ⇄ {gmailName}.",
+                _ => $"Done. Syncing {outlookName} → {gmailName}.",
+            }
+            : state.GetValue(StateKeys.FirstSyncApproved) == "true"
+                ? "Sync settings changed. Preview what the new settings will do and approve it."
+                : "Not done yet. Connect both accounts, then preview what will be copied and approve it.";
 
         _msStatus.Text = _googleStatus.Text = "Checking…";
         _msConnect.Text = _googleConnect.Text = "Connect…";

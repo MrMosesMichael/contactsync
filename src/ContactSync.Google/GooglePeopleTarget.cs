@@ -20,15 +20,10 @@ namespace ContactSync.Google;
 /// </summary>
 public sealed class GooglePeopleTarget : IContactTarget
 {
-    public const string ManagedLabel = "From Outlook";
+    public const string ManagedLabel = GmailLabels.Managed;
 
-    /// <summary>
-    /// Names of Gmail's built-in groups. Outlook contacts imported from a Google export carry them as categories;
-    /// as labels they'd only make confusing look-alikes ("starred" next to the real star), and every synced
-    /// contact is in My Contacts anyway. So they're never created or applied as labels.
-    /// </summary>
-    public static readonly IReadOnlySet<string> ReservedLabels =
-        new HashSet<string>(["myContacts", "My Contacts", "starred"], StringComparer.OrdinalIgnoreCase);
+    /// <inheritdoc cref="GmailLabels.Reserved"/>
+    public static IReadOnlySet<string> ReservedLabels => GmailLabels.Reserved;
 
     // Gmail can take a moment to make a new label usable: a write that refers to it straight away may get 404
     // "Requested entity was not found". Writes soon after creating a label retry 404s with backoff.
@@ -236,6 +231,34 @@ public sealed class GooglePeopleTarget : IContactTarget
             .Where(r => r.Person is not null)
             .Select(r => PersonMapper.ToTarget(r.Person, _nameByGroup))
             .ToList();
+    }
+
+    public async Task UnlinkAsync(IReadOnlyList<TargetContact> contacts, CancellationToken ct)
+    {
+        if (contacts.Count == 0) return;
+        var svc = await ServiceAsync(ct).ConfigureAwait(false);
+        var people = new Dictionary<string, Person>(StringComparer.Ordinal);
+        foreach (var t in contacts)
+        {
+            _lastRead.TryGetValue(t.ResourceName, out var existing);
+            people[t.ResourceName] = new Person
+            {
+                ETag = t.Etag,
+                ClientData = [],
+                // Keep the user's own labels and the star; drop "From Outlook" and the folder/category labels we manage.
+                Memberships = (existing?.Memberships ?? [])
+                    .Where(m => m.ContactGroupMembership?.ContactGroupResourceName is not { } g || !_ownedGroups.Contains(g))
+                    .Select(m => new Membership { ContactGroupMembership = m.ContactGroupMembership, DomainMembership = m.DomainMembership })
+                    .ToList(),
+            };
+        }
+        var request = new BatchUpdateContactsRequest
+        {
+            Contacts = people,
+            UpdateMask = "clientData,memberships",
+            ReadMask = PersonMapper.ReadMask,
+        };
+        await Call("Unlink Gmail contacts", c => svc.People.BatchUpdateContacts(request).ExecuteAsync(c), ct).ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(IReadOnlyList<TargetContact> contacts, bool userApprovedGmailOnly, CancellationToken ct)

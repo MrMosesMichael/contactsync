@@ -41,6 +41,20 @@ public sealed class OutlookScope
     public List<string> Folders { get; set; } = [];
     /// <summary>Outlook categories. A contact is in scope if it's in a listed folder OR has a listed category.</summary>
     public List<string> Categories { get; set; } = [];
+
+    public bool Includes(Model.Contact c)
+    {
+        if (Mode == ScopeMode.All) return true;
+        foreach (var f in Folders)
+        {
+            var folder = f.Trim().Trim('/');
+            if (folder.Length == 0 ? c.FolderPath is null
+                : c.FolderPath is { } path && (path.Equals(folder, StringComparison.OrdinalIgnoreCase)
+                                               || path.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return c.Categories.Any(cat => Categories.Contains(cat, StringComparer.OrdinalIgnoreCase));
+    }
 }
 
 /// <summary>Which Gmail contacts are synced to Outlook (Gmail → Outlook and two-way).</summary>
@@ -49,6 +63,14 @@ public sealed class GmailScope
     public ScopeMode Mode { get; set; } = ScopeMode.All;
     /// <summary>The Gmail label whose contacts are synced, when filtered.</summary>
     public string? Label { get; set; }
+
+    /// <summary>The label that marks contacts for syncing, or null when every contact is in scope.</summary>
+    [JsonIgnore]
+    public string? FilterLabel => Mode == ScopeMode.Filtered && !string.IsNullOrWhiteSpace(Label) ? Label.Trim() : null;
+
+    /// <param name="gmailData">A Gmail contact as read (its labels are in <see cref="Model.Contact.Categories"/>).</param>
+    public bool Includes(Model.Contact gmailData) =>
+        Mode == ScopeMode.All || (FilterLabel is { } l && gmailData.Categories.Contains(l, StringComparer.OrdinalIgnoreCase));
 }
 
 /// <summary>How to sync. Missing from older settings files, which load as Outlook → Gmail with everything in scope.</summary>

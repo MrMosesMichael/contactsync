@@ -88,7 +88,7 @@ internal sealed class ReviewForm : Form
         layout.Controls.Add(banner);
 
         var list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = false };
-        list.Columns.Add("Change", 90);
+        list.Columns.Add("Change", 130);
         list.Columns.Add("Name", 240);
         list.Columns.Add("Details", 420);
         list.BeginUpdate();
@@ -108,6 +108,25 @@ internal sealed class ReviewForm : Form
             }));
         foreach (var c in plan.Creates)
             list.Items.Add(Row("Add", c.Desired, Describe(c.Desired)));
+        foreach (var u in plan.GmailUnlinks)
+            list.Items.Add(Row("Unlink", u.Data, "Left the sync scope; stays in Gmail, no longer synced"));
+
+        var o = plan.Outlook;
+        foreach (var d in o.Deletes)
+            list.Items.Add(Row("Remove from Outlook", d.Existing, d.Reason == DeleteReason.RemovedFromGmail
+                ? "No longer in Gmail (Outlook keeps it in Deleted Items)"
+                : "Extra copy of the same contact"));
+        foreach (var u in o.Updates)
+            list.Items.Add(Row(u.Reason == UpdateReason.Adopted ? "Link in Outlook" : "Update in Outlook", u.Desired, u.Reason switch
+            {
+                UpdateReason.EditedInOutlook => "Was edited in Outlook; the Gmail version will be put back",
+                UpdateReason.Adopted => "Already in Outlook; it becomes the synced copy",
+                _ => "Changed in Gmail",
+            }));
+        foreach (var c in o.Creates)
+            list.Items.Add(Row("Add to Outlook", c.Desired, Describe(c.Desired)));
+        foreach (var u in o.Unlinks)
+            list.Items.Add(Row("Unlink in Outlook", u, "Left the sync scope; stays in Outlook, no longer synced"));
         list.EndUpdate();
         layout.Controls.Add(list);
 
@@ -152,28 +171,39 @@ internal sealed class ReviewForm : Form
 
     private static string Headline(SyncPlan plan, ReviewKind kind)
     {
-        var counts = $"{plan.Creates.Count} to add, {plan.Updates.Count} to update, {plan.Deletes.Count} to remove";
+        var o = plan.Outlook;
+        var gmailCounts = $"{plan.Creates.Count} to add, {plan.Updates.Count} to update, {plan.Deletes.Count} to remove";
+        var outlookCounts = $"{o.Creates.Count} to add, {o.Updates.Count} to update, {o.Deletes.Count} to remove";
+        var counts = (plan.Creates.Count + plan.Updates.Count + plan.Deletes.Count > 0, o.Count > 0) switch
+        {
+            (true, true) => $"Gmail: {gmailCounts}. Outlook: {outlookCounts}",
+            (false, true) => $"Outlook: {outlookCounts}",
+            _ => gmailCounts,
+        };
+        var heldDeletes = o.Deletes.Count > 0
+            ? $"{o.Deletes.Count} contacts from Outlook"
+            : $"{plan.Deletes.Count} contacts from Gmail";
         return kind switch
         {
             ReviewKind.FirstSync => $"First sync: {counts}",
-            ReviewKind.Held => $"ContactSync stopped before removing {plan.Deletes.Count} contacts from Gmail",
+            ReviewKind.Held => $"ContactSync stopped before removing {heldDeletes}",
             _ => plan.HasChanges ? $"Next sync: {counts}" : "Everything is already in sync",
         };
     }
 
     private static string Explanation(SyncPlan plan, ReviewKind kind)
     {
-        var untouched = plan.GmailOnlyCount == 0 ? ""
-            : $" {plan.GmailOnlyCount} contacts that are only in Gmail won't be changed.";
+        var untouched = (plan.GmailOnlyCount == 0 ? "" : $" {plan.GmailOnlyCount} contacts that are only in Gmail won't be changed.")
+                        + (plan.OutlookOnlyCount == 0 ? "" : $" {plan.OutlookOnlyCount} contacts that are only in Outlook won't be changed.");
         return kind switch
         {
             ReviewKind.FirstSync =>
-                "Nothing has been copied yet. Check that this looks right, then approve. A backup of the Gmail contacts is saved first." +
+                "Nothing has been copied yet. Check that this looks right, then approve. A backup of the contacts being changed is saved first." +
                 untouched,
             ReviewKind.Held =>
-                $"{plan.HoldReason} This can happen when contacts are deleted or moved in Outlook, or when Outlook returns an incomplete list. " +
-                "If the removals are expected, allow them once (a backup is saved first). Otherwise choose Not now; ContactSync keeps checking and continues on its own once Outlook looks normal again.",
-            _ => "Changes are copied from Outlook to Gmail on the regular schedule." + untouched,
+                $"{plan.HoldReason} This can happen when many contacts are deleted or moved at once, or when Outlook or Gmail returns an incomplete list. " +
+                "If the removals are expected, allow them once (a backup is saved first). Otherwise choose Not now; ContactSync keeps checking and continues on its own once things look normal again.",
+            _ => "Changes are copied on the regular schedule." + untouched,
         };
     }
 }

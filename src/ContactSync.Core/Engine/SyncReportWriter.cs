@@ -26,6 +26,20 @@ public static class SyncReportWriter
                 DeleteReason.MergedIntoOutlook => "Gmail duplicate you merged with its Outlook contact",
                 _ => "Duplicate synced copy",
             }, d.Existing.Data);
+        foreach (var u in plan.GmailUnlinks) Row(sb, "Unlink", "Left the sync scope; stays in Gmail, no longer synced", u.Data);
+
+        var o = plan.Outlook;
+        foreach (var c in o.Creates) Row(sb, "Create in Outlook", "New in Gmail", c.Desired);
+        foreach (var u in o.Updates)
+            Row(sb, u.Reason == UpdateReason.Adopted ? "Link in Outlook" : "Update in Outlook", u.Reason switch
+            {
+                UpdateReason.EditedInOutlook => "Edited in Outlook; Gmail wins",
+                UpdateReason.Adopted => "Existing Outlook contact merged by you; becomes the synced copy",
+                _ => "Changed in Gmail",
+            }, u.Desired);
+        foreach (var d in o.Deletes)
+            Row(sb, "Delete from Outlook", d.Reason == DeleteReason.RemovedFromGmail ? "Removed from Gmail" : "Duplicate synced copy", d.Existing);
+        foreach (var u in o.Unlinks) Row(sb, "Unlink in Outlook", "Left the sync scope; stays in Outlook, no longer synced", u);
         sb.AppendLine();
         sb.AppendLine($"# Summary,{Csv(plan.Summary)}");
         if (plan.HoldReason is not null) sb.AppendLine($"# HELD,{Csv(plan.HoldReason)}");
