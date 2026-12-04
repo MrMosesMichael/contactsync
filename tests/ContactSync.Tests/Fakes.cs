@@ -104,6 +104,15 @@ internal sealed class FakeTarget : IContactTarget
         return Task.CompletedTask;
     }
 
+    public Task ReplaceDetailsAsync(TargetContact existing, Contact details, CancellationToken ct)
+    {
+        Writes++;
+        var i = People.FindIndex(p => p.ResourceName == existing.ResourceName);
+        var labels = People[i].Data.Categories;
+        People[i] = People[i] with { Data = details with { SourceId = existing.ResourceName, Categories = labels, FolderPath = null } };
+        return Task.CompletedTask;
+    }
+
     public Task UnlinkAsync(IReadOnlyList<TargetContact> contacts, CancellationToken ct)
     {
         Writes += contacts.Count;

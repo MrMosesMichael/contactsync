@@ -28,10 +28,22 @@ public readonly record struct MatchKey(string GmailResourceName, string SourceId
 
 public enum MatchDecisionKind
 {
-    /// <summary>Same person. The next sync adopts the Gmail contact (overwriting it with Outlook's details) or removes it.</summary>
+    /// <summary>Same person; the details of the sync's master side win (Outlook, or Gmail for Gmail → Outlook). The
+    /// only merge kind that's stored: the others are carried out when the review is saved and then stored as this.</summary>
     Merge,
     /// <summary>Different people. Never suggest this pair again.</summary>
     NotDuplicate,
+    /// <summary>Same person; keep the Outlook contact's details.</summary>
+    KeepOutlook,
+    /// <summary>Same person; keep the Gmail contact's details.</summary>
+    KeepGmail,
+    /// <summary>Same person; keep everything either contact has.</summary>
+    Combine,
+}
+
+public static class MatchDecisionKindExtensions
+{
+    public static bool IsMerge(this MatchDecisionKind kind) => kind != MatchDecisionKind.NotDuplicate;
 }
 
 public sealed record MatchDecision(string GmailResourceName, string SourceId, MatchDecisionKind Kind, DateTimeOffset DecidedUtc)

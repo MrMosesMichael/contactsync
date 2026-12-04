@@ -73,6 +73,11 @@ public interface IContactTarget
     /// <summary>Stops syncing these contacts without deleting them: removes ContactSync's marker and the labels it
     /// manages, so each becomes an ordinary Gmail contact.</summary>
     Task UnlinkAsync(IReadOnlyList<TargetContact> contacts, CancellationToken ct);
+
+    /// <summary>Replaces a contact's details (names, emails, phones, addresses, organization, birthday, websites,
+    /// notes) and nothing else: its labels, star, photo and any marker stay as they are. Used when a duplicate
+    /// review keeps Outlook's details or combines both. Reads the contact first, so it works on a fresh instance.</summary>
+    Task ReplaceDetailsAsync(TargetContact existing, Contact details, CancellationToken ct);
 }
 
 /// <summary>Persisted sync state. Everything here can be rebuilt from the clientData markers on Google contacts.</summary>

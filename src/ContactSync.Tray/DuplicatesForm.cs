@@ -1,11 +1,13 @@
+using ContactSync.Core.Infrastructure;
 using ContactSync.Core.Matching;
 using ContactSync.Core.Model;
 
 namespace ContactSync.Tray;
 
 /// <summary>
-/// Side-by-side review of Gmail-only contacts that look like Outlook contacts. The user marks each pair Merge,
-/// Not the same person, or leaves it for later; <see cref="Choices"/> holds the decisions when DialogResult is OK.
+/// Side-by-side review of contacts that look like the same person in Outlook and Gmail. The user merges each pair
+/// (keeping Outlook's details, Gmail's, or both), marks it Not the same person, or leaves it for later;
+/// <see cref="Choices"/> holds the decisions when DialogResult is OK.
 /// </summary>
 internal sealed class DuplicatesForm : Form
 {
@@ -16,16 +18,22 @@ internal sealed class DuplicatesForm : Form
     private readonly TextBox _gmailBox;
     private readonly Label _outcome;
     private readonly Button _save;
-    private readonly Button _merge;
+    private readonly Button _keepOutlook;
+    private readonly Button _keepGmail;
+    private readonly Button _combine;
     private readonly Button _notSame;
+    private readonly SyncSettings _sync;
+    private readonly MatchDecisionKind _default;
     private readonly Button _undecided;
 
     public IReadOnlyList<ReviewChoice> Choices =>
         _decisions.Where(d => d.Value is not null).Select(d => new ReviewChoice(d.Key, d.Value!.Value)).ToList();
 
-    public DuplicatesForm(IReadOnlyList<DuplicateCandidate> candidates)
+    public DuplicatesForm(IReadOnlyList<DuplicateCandidate> candidates, SyncSettings sync)
     {
         _candidates = candidates;
+        _sync = sync;
+        _default = ContactMerge.DefaultKind(sync);
         foreach (var c in candidates) _decisions[c] = null;
 
         Text = "ContactSync – Possible duplicates";
@@ -52,9 +60,9 @@ internal sealed class DuplicatesForm : Form
         });
         layout.Controls.Add(new WrapLabel
         {
-            Text = "If they're the same person, choose Merge: Outlook is the master copy, so the Gmail contact is replaced with the Outlook " +
-                   "contact's details and the phone shows that person once. Anything only the Gmail contact had is dropped (it stays in the " +
-                   "backup). Outlook itself is never changed. " +
+            Text = "If they're the same person, merge them so the phone shows that person once. Choose whose details to keep: " +
+                   "Outlook's, Gmail's, or both combined. Details that aren't kept stay in the backup. " +
+                   $"With your sync settings, {Label(_default)} is the usual choice. " +
                    "If they're different people, choose Not the same person and ContactSync won't ask again. Anything you leave undecided stays as it is.",
             Margin = new Padding(0, 4, 0, 8),
         });
@@ -91,21 +99,27 @@ internal sealed class DuplicatesForm : Form
         layout.Controls.Add(_list);
 
         var decide = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 6, 0, 6) };
-        _merge = new Button { Text = "&Merge", AutoSize = true };
-        _notSame = new Button { Text = "&Not the same person", AutoSize = true };
+        _keepOutlook = new Button { Text = "Keep &Outlook's", AutoSize = true };
+        _keepGmail = new Button { Text = "Keep &Gmail's", AutoSize = true };
+        _combine = new Button { Text = "&Combine both", AutoSize = true };
+        foreach (var (button, kind) in new[] { (_keepOutlook, MatchDecisionKind.KeepOutlook), (_keepGmail, MatchDecisionKind.KeepGmail), (_combine, MatchDecisionKind.Combine) })
+        {
+            if (kind == _default) button.Font = new Font(button.Font, FontStyle.Bold);
+            button.Click += (_, _) => Decide(kind);
+        }
+        _notSame = new Button { Text = "&Not the same person", AutoSize = true, Margin = new Padding(16, 3, 3, 3) };
         _undecided = new Button { Text = "&Decide later", AutoSize = true };
-        var mergeAllLikely = new Button { Text = $"Merge all {likely} likely matches", AutoSize = true, Enabled = likely > 0, Margin = new Padding(24, 3, 3, 3) };
-        _merge.Click += (_, _) => Decide(MatchDecisionKind.Merge);
+        var mergeAllLikely = new Button { Text = $"{Label(_default)} for all {likely} likely matches", AutoSize = true, Enabled = likely > 0, Margin = new Padding(24, 3, 3, 3) };
         _notSame.Click += (_, _) => Decide(MatchDecisionKind.NotDuplicate);
         _undecided.Click += (_, _) => Decide(null);
         mergeAllLikely.Click += (_, _) =>
         {
             foreach (ListViewItem item in _list.Items)
-                if (item.Tag is DuplicateCandidate { Strength: MatchStrength.Likely } c && _decisions[c] is null) Set(item, MatchDecisionKind.Merge);
+                if (item.Tag is DuplicateCandidate { Strength: MatchStrength.Likely } c && _decisions[c] is null) Set(item, _default);
             UpdateFooter();
             ShowSelection();
         };
-        decide.Controls.AddRange([_merge, _notSame, _undecided, mergeAllLikely]);
+        decide.Controls.AddRange([_keepOutlook, _keepGmail, _combine, _notSame, _undecided, mergeAllLikely]);
         layout.Controls.Add(decide);
 
         var compare = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Margin = new Padding(0) };
@@ -187,9 +201,9 @@ internal sealed class DuplicatesForm : Form
         _decisions[c] = kind;
         item.Text = kind switch
         {
-            MatchDecisionKind.Merge => "✔ Merge",
+            null => "",
             MatchDecisionKind.NotDuplicate => "✖ Not the same",
-            _ => "",
+            _ => "✔ " + Label(kind.Value),
         };
         item.ForeColor = kind == MatchDecisionKind.NotDuplicate ? SystemColors.GrayText : SystemColors.WindowText;
     }
@@ -204,7 +218,7 @@ internal sealed class DuplicatesForm : Form
     private void ShowSelection()
     {
         var selected = _list.SelectedItems.Cast<ListViewItem>().Select(i => (DuplicateCandidate)i.Tag!).ToList();
-        _merge.Enabled = _notSame.Enabled = _undecided.Enabled = selected.Count > 0;
+        _keepOutlook.Enabled = _keepGmail.Enabled = _combine.Enabled = _notSame.Enabled = _undecided.Enabled = selected.Count > 0;
         if (selected.Count != 1)
         {
             _outlookBox.Text = _gmailBox.Text = "";
@@ -216,15 +230,30 @@ internal sealed class DuplicatesForm : Form
         _outlookBox.Text = Describe(c.Outlook, labels: false);
         _gmailBox.Text = Describe(c.Gmail.Data, labels: true);
 
-        var dropped = c.Additions.Describe();
-        var what = c.AlreadyInGmail
-            ? "This person is already synced to Gmail, so Merge removes this extra Gmail copy (it's saved in the backup and in Google's Trash for 30 days)."
-            : "Merge makes this Gmail contact the synced copy of the Outlook contact, with Outlook's details. It keeps its photo, star and labels.";
-        var lost = dropped.Count == 0
-            ? "Outlook already has everything this Gmail contact has."
-            : "Only in Gmail, dropped on merge:  " + string.Join("  ·  ", dropped);
-        _outcome.Text = what + "\n" + lost;
+        var onlyGmail = ContactAdditions.Compute(c.Outlook, c.Gmail.Data).Describe();
+        var onlyOutlook = ContactAdditions.Compute(c.Gmail.Data, c.Outlook).Describe();
+        var combined = ContactMerge.Combine(c.Outlook, c.Gmail.Data);
+        var lines = new List<string>
+        {
+            c.AlreadyInGmail
+                ? "This person is already synced to Gmail, so merging removes this extra Gmail copy (it's saved in the backup and in Google's Trash for 30 days)."
+                : "Merging makes these the synced copies of each other. The Gmail contact keeps its photo, star and labels.",
+            "Keep Outlook's: " + (onlyGmail.Count == 0 ? "nothing is lost." : "drops what only Gmail has:  " + string.Join("  ·  ", onlyGmail)),
+            "Keep Gmail's: " + (onlyOutlook.Count == 0 ? "nothing is lost." : "drops what only Outlook has:  " + string.Join("  ·  ", onlyOutlook)),
+            "Combine both: " + (OutlookShape.Overflow(combined) is { Count: > 0 } overflow
+                ? "keeps everything, but Outlook has no room for:  " + string.Join("  ·  ", overflow)
+                : "keeps everything from both."),
+        };
+        _outcome.Text = string.Join("\n", lines);
     }
+
+    private static string Label(MatchDecisionKind kind) => kind switch
+    {
+        MatchDecisionKind.KeepOutlook => "Keep Outlook's",
+        MatchDecisionKind.KeepGmail => "Keep Gmail's",
+        MatchDecisionKind.Combine => "Combine both",
+        _ => "Merge",
+    };
 
     private static string Describe(Contact c, bool labels)
     {

@@ -367,7 +367,8 @@ internal sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>
-    /// Shows the duplicate review and saves the decisions. Nothing is written to Outlook.
+    /// Shows the duplicate review and saves the decisions. Merges that keep the other side's details (or both) update
+    /// the contacts straight away; see <see cref="DuplicateResolver"/>.
     /// With no <paramref name="candidates"/>, runs a preview to find them first.
     /// </summary>
     public async Task ReviewDuplicatesAsync(IWin32Window owner, IReadOnlyList<DuplicateCandidate>? candidates = null, bool syncAfterwards = true)
@@ -385,7 +386,7 @@ internal sealed class TrayApp : ApplicationContext
         }
 
         IReadOnlyList<ReviewChoice> choices;
-        using (var form = new DuplicatesForm(candidates))
+        using (var form = new DuplicatesForm(candidates, Host.Settings.Sync))
         {
             if (form.ShowDialog(owner) != DialogResult.OK) return;
             choices = form.Choices;
@@ -395,9 +396,15 @@ internal sealed class TrayApp : ApplicationContext
         ResolveResult result;
         try
         {
-            result = await BusyDialog.RunAsync(owner, "Saving your choices…",
-                ct => Task.Run(() => DuplicateResolver.Apply(Host.State, choices, _log, ct), ct),
-                timeout: TimeSpan.FromMinutes(5));
+            var writes = choices.Count(c => c.Kind.IsMerge()
+                && DuplicateResolver.Plan(c.Candidate, c.Kind, Host.Settings.Sync) is { } w && (w.Outlook is not null || w.Gmail is not null));
+            result = await BusyDialog.RunAsync(owner,
+                writes > 0 ? $"Saving your choices…\n\nUpdating {writes} merged contact{(writes == 1 ? "" : "s")}." : "Saving your choices…",
+                async ct => await DuplicateResolver.ApplyAsync(
+                    writes > 0 ? await Host.SourceAsync() : null,
+                    writes > 0 ? Host.Target() : null,
+                    Host.State, choices, Host.Settings.Sync, _log, ct),
+                timeout: TimeSpan.FromMinutes(30));
         }
         catch (OperationCanceledException)
         {
@@ -413,8 +420,8 @@ internal sealed class TrayApp : ApplicationContext
         var firstSyncApproved = SyncEngine.IsApproved(Host.State, Host.Settings.Sync);
         var lines = new List<string>();
         if (result.Merged > 0)
-            lines.Add($"Merged {result.Merged}: Gmail will use the Outlook details for them. " +
-                      (firstSyncApproved && syncAfterwards ? "Gmail is being updated now." : "Gmail is updated when the sync runs."));
+            lines.Add($"Merged {result.Merged}" + (result.ContactsChanged > 0 ? $" ({result.ContactsChanged} contacts updated with the merged details). " : ". ") +
+                      (firstSyncApproved && syncAfterwards ? "The other copies are being updated now." : "The other copies are updated when the sync runs."));
         if (result.NotDuplicates > 0)
             lines.Add($"{result.NotDuplicates} marked as different people. ContactSync won't suggest them again.");
         if (result.Failed.Count > 0)

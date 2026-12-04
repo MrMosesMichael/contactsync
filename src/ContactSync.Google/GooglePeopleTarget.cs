@@ -261,6 +261,29 @@ public sealed class GooglePeopleTarget : IContactTarget
         await Call("Unlink Gmail contacts", c => svc.People.BatchUpdateContacts(request).ExecuteAsync(c), ct).ConfigureAwait(false);
     }
 
+    public async Task ReplaceDetailsAsync(TargetContact existing, Contact details, CancellationToken ct)
+    {
+        var svc = await ServiceAsync(ct).ConfigureAwait(false);
+        var current = await Call("Read Gmail contact", c =>
+        {
+            var get = svc.People.Get(existing.ResourceName);
+            get.PersonFields = PersonMapper.ReadMask;
+            return get.ExecuteAsync(c);
+        }, ct).ConfigureAwait(false);
+
+        var person = PersonMapper.ToPerson(details, hash: "", memberships: []);
+        person.ClientData = null;
+        person.Memberships = null;
+        person.ETag = current.ETag;
+        await Call("Update Gmail contact", c =>
+        {
+            var update = svc.People.UpdateContact(person, existing.ResourceName);
+            update.UpdatePersonFields = PersonMapper.DetailFields;
+            update.PersonFields = PersonMapper.ReadMask;
+            return update.ExecuteAsync(c);
+        }, ct).ConfigureAwait(false);
+    }
+
     public async Task DeleteAsync(IReadOnlyList<TargetContact> contacts, bool userApprovedGmailOnly, CancellationToken ct)
     {
         if (contacts.Count == 0) return;

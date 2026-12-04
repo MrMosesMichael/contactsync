@@ -19,6 +19,8 @@ internal static class PersonMapper
     /// <summary>Fields the sync owns on managed contacts. Anything else on the Gmail contact (photo, relations, events, custom fields) is left alone.</summary>
     public const string OwnedFields = "names,nicknames,organizations,emailAddresses,phoneNumbers,addresses,birthdays,urls,biographies,clientData,memberships";
     public const string ReadMask = OwnedFields + ",metadata";
+    /// <summary>A contact's details, without ContactSync's marker or its labels.</summary>
+    public const string DetailFields = "names,nicknames,organizations,emailAddresses,phoneNumbers,addresses,birthdays,urls,biographies";
     public const string BackupMask =
         "addresses,biographies,birthdays,calendarUrls,clientData,emailAddresses,events,externalIds,imClients,interests," +
         "locales,locations,memberships,metadata,miscKeywords,names,nicknames,occupations,organizations,phoneNumbers," +
