@@ -92,24 +92,30 @@ internal sealed class ReviewForm : Form
         list.Columns.Add("Name", 240);
         list.Columns.Add("Details", 420);
         list.BeginUpdate();
+        // When Outlook changes too, say which side each Gmail change is on.
+        var inGmail = plan.IsTwoWay || plan.Outlook.Count > 0 ? " in Gmail" : "";
+        foreach (var op in plan.TwoWay)
+            foreach (var c in op.Conflicts)
+                list.Items.Add(Row("Conflict", op.Result,
+                    $"{c.Field} changed on both sides: keeping {c.Winner}'s \"{c.Kept ?? "(empty)"}\" over \"{c.Dropped ?? "(empty)"}\""));
         foreach (var d in plan.Deletes)
-            list.Items.Add(Row("Remove", d.Existing.Data, d.Reason switch
+            list.Items.Add(Row("Remove" + (inGmail.Length > 0 ? " from Gmail" : ""), d.Existing.Data, d.Reason switch
             {
                 DeleteReason.RemovedFromOutlook => "No longer in Outlook",
                 DeleteReason.MergedIntoOutlook => "Duplicate you merged; the Outlook contact already has its synced copy",
                 _ => "Extra copy of the same contact",
             }));
         foreach (var u in plan.Updates)
-            list.Items.Add(Row(u.Reason == UpdateReason.Adopted ? "Link" : "Update", u.Desired, u.Reason switch
+            list.Items.Add(Row((u.Reason == UpdateReason.Adopted ? "Link" : "Update") + inGmail, u.Desired, u.Reason switch
             {
                 UpdateReason.EditedInGmail => "Was edited on the phone or in Gmail; the Outlook version will be put back",
                 UpdateReason.Adopted => "Already in Gmail; it becomes the synced copy (keeps its photo and star)",
-                _ => "Changed in Outlook",
+                _ => plan.IsTwoWay ? "Changed in Outlook (or merged with changes from both sides)" : "Changed in Outlook",
             }));
         foreach (var c in plan.Creates)
-            list.Items.Add(Row("Add", c.Desired, Describe(c.Desired)));
+            list.Items.Add(Row(inGmail.Length > 0 ? "Add to Gmail" : "Add", c.Desired, Describe(c.Desired)));
         foreach (var u in plan.GmailUnlinks)
-            list.Items.Add(Row("Unlink", u.Data, "Left the sync scope; stays in Gmail, no longer synced"));
+            list.Items.Add(Row("Unlink" + inGmail, u.Data, "Left the sync scope; stays in Gmail, no longer synced"));
 
         var o = plan.Outlook;
         foreach (var d in o.Deletes)
@@ -120,6 +126,7 @@ internal sealed class ReviewForm : Form
             list.Items.Add(Row(u.Reason == UpdateReason.Adopted ? "Link in Outlook" : "Update in Outlook", u.Desired, u.Reason switch
             {
                 UpdateReason.EditedInOutlook => "Was edited in Outlook; the Gmail version will be put back",
+                _ when plan.IsTwoWay => "Changed in Gmail (or merged with changes from both sides)",
                 UpdateReason.Adopted => "Already in Outlook; it becomes the synced copy",
                 _ => "Changed in Gmail",
             }));
@@ -194,7 +201,9 @@ internal sealed class ReviewForm : Form
     private static string Explanation(SyncPlan plan, ReviewKind kind)
     {
         var untouched = (plan.GmailOnlyCount == 0 ? "" : $" {plan.GmailOnlyCount} contacts that are only in Gmail won't be changed.")
-                        + (plan.OutlookOnlyCount == 0 ? "" : $" {plan.OutlookOnlyCount} contacts that are only in Outlook won't be changed.");
+                        + (plan.OutlookOnlyCount == 0 ? "" : $" {plan.OutlookOnlyCount} contacts that are only in Outlook won't be changed.")
+                        + (plan.AwaitingReview == 0 ? "" : $" {plan.AwaitingReview} new contacts look like someone on the other side and aren't copied until you review the possible duplicates.")
+                        + (plan.ConflictCount == 0 ? "" : $" {plan.ConflictCount} details were changed differently on both sides; the Conflict rows show which version is kept.");
         return kind switch
         {
             ReviewKind.FirstSync =>

@@ -1,6 +1,10 @@
 # Push a tag like v0.2.0 to build, test, package and publish a release. Installed copies with automatic
 # updates on pick it up within a few hours.
 #
+# A tag like v0.3.0-beta.1 publishes a GitHub pre-release on the separate "beta" Velopack channel instead.
+# Stable installs never see it (they only follow the stable channel, and ignore pre-releases); install a beta by
+# downloading its Setup.exe from the release page.
+#
 # Releases go to this repository by default. To publish them to a different (e.g. public) repository, set the
 # repository variable RELEASES_REPO (owner/name) and a secret RELEASES_TOKEN that can create releases there
 # (fine-grained token: Contents read/write on that repository).
@@ -41,6 +45,13 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Tag $GITHUB_REF_NAME isn't vX.Y.Z"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [[ "$version" == *-* ]]; then
+            echo "CHANNEL=beta" >> "$GITHUB_ENV"
+            echo "PRE=--pre" >> "$GITHUB_ENV"
+          else
+            echo "CHANNEL=win" >> "$GITHUB_ENV"
+            echo "PRE=" >> "$GITHUB_ENV"
+          fi
           echo "FEED=https://github.com/$RELEASES_REPO" >> "$GITHUB_ENV"
 
       - name: Test
@@ -57,15 +68,15 @@ jobs:
       - name: Previous release (for small delta updates)
         continue-on-error: true # the first release has nothing to download
         run: >
-          dotnet vpk download github --repoUrl ${{ env.FEED }} --token ${{ env.RELEASES_TOKEN }} -o releases
+          dotnet vpk download github --repoUrl ${{ env.FEED }} --token ${{ env.RELEASES_TOKEN }} --channel ${{ env.CHANNEL }} ${{ env.PRE }} -o releases
 
       - name: Package
         run: >
           dotnet vpk pack --packId ContactSyncApp --packTitle ContactSync --packAuthors ContactSync
           --packVersion ${{ env.VERSION }} --runtime win-x64 --packDir publish --mainExe ContactSync.exe
-          --icon build/ContactSync.ico -o releases
+          --icon build/ContactSync.ico --channel ${{ env.CHANNEL }} -o releases
 
       - name: Upload release
         run: >
           dotnet vpk upload github --repoUrl ${{ env.FEED }} --token ${{ env.RELEASES_TOKEN }} -o releases
-          --publish --releaseName "ContactSync ${{ env.VERSION }}" --tag v${{ env.VERSION }}
+          --channel ${{ env.CHANNEL }} ${{ env.PRE }} --publish --releaseName "ContactSync ${{ env.VERSION }}" --tag v${{ env.VERSION }}

@@ -14,7 +14,13 @@ var msTenant = new Option<string?>("--ms-tenant") { Description = "Microsoft Ent
 var msClient = new Option<string?>("--ms-client") { Description = "Microsoft Entra application (client) ID" };
 var googleClientFile = new Option<FileInfo?>("--google-client-file") { Description = "client_secret_*.json downloaded from Google Cloud (Desktop app client)" };
 var healthcheck = new Option<string?>("--healthcheck-url") { Description = "healthchecks.io ping URL (empty string to clear)" };
-var configure = new Command("configure", "Set account/app IDs and options in settings.json") { msTenant, msClient, googleClientFile, healthcheck };
+var direction = new Option<SyncDirection?>("--direction") { Description = "OutlookToGmail (default), GmailToOutlook or TwoWay" };
+var conflicts = new Option<ConflictRule?>("--conflicts") { Description = "Two-way: PreferOutlook (default), PreferGmail or NewestWins" };
+var gmailLabel = new Option<string?>("--gmail-label") { Description = "Only Gmail contacts with this label sync to Outlook (empty string: all contacts)" };
+var outlookFolders = new Option<string?>("--outlook-folders") { Description = "Comma-separated Outlook folders to sync to Gmail (\"\" in the list: the default Contacts folder; empty string with no categories: all contacts)" };
+var outlookCategories = new Option<string?>("--outlook-categories") { Description = "Comma-separated Outlook categories to sync to Gmail (a contact syncs if it's in a listed folder OR has a listed category)" };
+var configure = new Command("configure", "Set account/app IDs and options in settings.json")
+    { msTenant, msClient, googleClientFile, healthcheck, direction, conflicts, gmailLabel, outlookFolders, outlookCategories };
 configure.SetAction(pr => RunSync(pr, host =>
 {
     var s = host.Settings;
@@ -29,12 +35,43 @@ configure.SetAction(pr => RunSync(pr, host =>
         s.Google.ClientSecret = node.GetProperty("client_secret").GetString();
     }
     if (pr.GetValue(healthcheck) is { } h) s.HealthcheckUrl = string.IsNullOrWhiteSpace(h) ? null : h.Trim();
+    if (pr.GetValue(direction) is { } d) s.Sync.Direction = d;
+    if (pr.GetValue(conflicts) is { } cr) s.Sync.Conflicts = cr;
+    if (pr.GetValue(gmailLabel) is { } gl)
+        s.Sync.GmailScope = string.IsNullOrWhiteSpace(gl) ? new GmailScope() : new GmailScope { Mode = ScopeMode.Filtered, Label = gl.Trim() };
+    if (pr.GetValue(outlookFolders) is { } of) s.Sync.OutlookScope.Folders = SplitList(of);
+    if (pr.GetValue(outlookCategories) is { } oc) s.Sync.OutlookScope.Categories = SplitList(oc).Where(x => x.Length > 0).ToList();
+    if (pr.GetValue(outlookFolders) is not null || pr.GetValue(outlookCategories) is not null)
+        s.Sync.OutlookScope.Mode = s.Sync.OutlookScope.Folders.Count + s.Sync.OutlookScope.Categories.Count > 0 ? ScopeMode.Filtered : ScopeMode.All;
     host.SaveSettings();
     Console.WriteLine($"Settings saved to {host.Paths.SettingsFile}");
     Console.WriteLine($"  Microsoft: {(s.Microsoft.IsConfigured ? "configured" : "NOT configured")}");
     Console.WriteLine($"  Google:    {(s.Google.IsConfigured ? "configured" : "NOT configured")}");
+    Console.WriteLine($"  Sync:      {Describe(s.Sync)}");
+    if (!SyncEngine.IsApproved(host.State, s.Sync) && host.State.GetValue(StateKeys.FirstSyncApproved) == "true")
+        Console.WriteLine("  The sync settings changed: preview with `sync`, then approve with `sync --apply --approve-first-sync`.");
     return Task.FromResult(Ok);
 }));
+
+static List<string> SplitList(string value) =>
+    string.IsNullOrWhiteSpace(value) ? [] : value.Split(',').Select(x => x.Trim().Trim('"')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+static string Describe(SyncSettings s)
+{
+    var outlookScope = s.OutlookScope.Mode == ScopeMode.All ? "all Outlook contacts"
+        : "Outlook " + string.Join(" or ", new[]
+          {
+              s.OutlookScope.Folders.Count > 0 ? "folders " + string.Join(", ", s.OutlookScope.Folders.Select(f => f.Length == 0 ? "(default)" : f)) : null,
+              s.OutlookScope.Categories.Count > 0 ? "categories " + string.Join(", ", s.OutlookScope.Categories) : null,
+          }.OfType<string>());
+    var gmailScope = s.GmailScope.FilterLabel is { } l ? $"Gmail label '{l}'" : "all Gmail contacts";
+    return s.Direction switch
+    {
+        SyncDirection.GmailToOutlook => $"Gmail → Outlook ({gmailScope})",
+        SyncDirection.TwoWay => $"two-way ({outlookScope}; {gmailScope}; conflicts: {s.Conflicts})",
+        _ => $"Outlook → Gmail ({outlookScope})",
+    };
+}
 
 // ---- login / logout --------------------------------------------------------
 var deviceCode = new Option<bool>("--device-code") { Description = "Microsoft only: sign in by entering a code at microsoft.com/devicelogin" };
@@ -118,6 +155,10 @@ sync.SetAction(pr => Run(pr, async (host, ct) =>
     Console.WriteLine();
     Console.WriteLine($"Outcome: {result.Outcome} in {result.Duration.TotalSeconds:0.0}s");
     Console.WriteLine($"Plan:    {result.Plan.Summary}");
+    foreach (var w in result.Plan.Warnings) Console.WriteLine($"Note:    {w}");
+    foreach (var op in result.Plan.TwoWay)
+        foreach (var c in op.Conflicts)
+            Console.WriteLine($"Conflict: {op.Result.BestName}: {c.Field} changed on both sides; keeping {c.Winner}'s \"{c.Kept}\" over \"{c.Dropped}\"");
     if (result.ReportPath is not null) Console.WriteLine($"Report:  {result.ReportPath}");
     foreach (var b in result.BackupFiles) Console.WriteLine($"Backup:  {b}");
     if (result.Duplicates.Count > 0)
@@ -147,6 +188,7 @@ status.SetAction(pr => RunSync(pr, host =>
     Console.WriteLine($"Last success: {host.State.GetValue(StateKeys.LastSuccessUtc) ?? "never"}");
     Console.WriteLine($"Last backup:  {host.State.GetValue(StateKeys.LastBackupUtc) ?? "never"}");
     Console.WriteLine($"Synced links: {host.State.GetLinks().Count}");
+    Console.WriteLine($"Sync:         {Describe(host.Settings.Sync)}{(SyncEngine.IsApproved(host.State, host.Settings.Sync) ? "" : " (not approved yet)")}");
     Console.WriteLine();
     foreach (var r in host.State.GetRecentRuns(15))
         Console.WriteLine($"#{r.Id,-5} {r.StartedUtc.ToLocalTime():yyyy-MM-dd HH:mm} {r.Mode,-7} {r.Outcome ?? "(running)",-22} {r.Summary}");
@@ -186,7 +228,7 @@ unbind.SetAction(pr => RunSync(pr, host =>
     return Task.FromResult(Ok);
 }));
 
-var root = new RootCommand("ContactSync: one-way Outlook (Microsoft 365) → Gmail contact sync. Admin/developer tool.")
+var root = new RootCommand("ContactSync: Outlook (Microsoft 365) ⇄ Gmail contact sync. Admin/developer tool.")
 {
     verbose, configure, login, logout, whoami, inspectOutlook, sync, backup, status, unbind,
 };

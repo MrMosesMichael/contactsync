@@ -43,6 +43,8 @@ internal sealed class MainWindow : Form
     private readonly CheckBox _autostart = new() { Text = "Start ContactSync when I sign in to Windows", AutoSize = true };
     private readonly CheckBox _autoUpdate = new() { Text = "Install updates automatically", AutoSize = true };
     private readonly Label _settingsSaved = new() { AutoSize = true, ForeColor = Color.SeaGreen };
+    private readonly Label _syncMode = new WrapLabel();
+    private readonly Button _changeSyncMode = new() { Text = "Change how to sync…", AutoSize = true };
     private readonly Label _updateStatus = new WrapLabel();
     private readonly Button _checkUpdates = new() { Text = "Check for updates now", AutoSize = true };
     private bool _loadingSettings;
@@ -345,6 +347,19 @@ internal sealed class MainWindow : Form
         var page = Page("Settings", SettingsTab);
         var layout = Column(page);
 
+        layout.Controls.Add(Group("How to sync", _syncMode, Buttons(_changeSyncMode)));
+        _changeSyncMode.Click += async (_, _) =>
+        {
+            _changeSyncMode.Enabled = false;
+            try { await _app.ChangeSyncModeAsync(this); }
+            finally
+            {
+                _changeSyncMode.Enabled = true;
+                RefreshSettings();
+                RefreshAccounts();
+            }
+        };
+
         var intervalRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         intervalRow.Controls.Add(new Label { Text = "Sync every", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 3, 3) });
         intervalRow.Controls.Add(_interval);
@@ -437,6 +452,9 @@ internal sealed class MainWindow : Form
             var s = _app.Host.Settings;
             _interval.Value = Math.Clamp(s.SyncIntervalMinutes, (int)_interval.Minimum, (int)_interval.Maximum);
             _autoUpdate.Checked = s.AutoUpdateEnabled;
+            _syncMode.Text = DescribeSync(s.Sync) + (SyncEngine.IsApproved(_app.Host.State, s.Sync) || _app.Host.State.GetValue(StateKeys.FirstSyncApproved) != "true"
+                ? ""
+                : "\nWaiting for you to preview and approve the first sync with these settings (Status tab → Review).");
             try { _autostart.Checked = Autostart.IsEnabled; } catch { _autostart.Enabled = false; }
             ShowUpdateStatus();
         }
@@ -458,6 +476,28 @@ internal sealed class MainWindow : Form
     {
         if (_loadingSettings) return;
         _settingsSaved.Text = "✔ Saved";
+    }
+
+    private static string DescribeSync(SyncSettings s)
+    {
+        var outlookScope = s.OutlookScope.Mode == ScopeMode.All ? "all Outlook contacts"
+            : "Outlook contacts in " + string.Join(" or ", new[]
+              {
+                  s.OutlookScope.Folders.Count > 0 ? (s.OutlookScope.Folders.Count == 1 ? "the folder " : "the folders ") + string.Join(", ", s.OutlookScope.Folders.Select(f => f.Length == 0 ? "Contacts" : f)) : null,
+                  s.OutlookScope.Categories.Count > 0 ? (s.OutlookScope.Categories.Count == 1 ? "the category " : "the categories ") + string.Join(", ", s.OutlookScope.Categories) : null,
+              }.OfType<string>());
+        var gmailScope = s.GmailScope.FilterLabel is { } l ? $"Gmail contacts labelled \"{l}\"" : "all Gmail contacts";
+        return s.Direction switch
+        {
+            SyncDirection.GmailToOutlook => $"Gmail → Outlook: {gmailScope} are copied to Outlook. Gmail is the master copy.",
+            SyncDirection.TwoWay => $"Both ways: {outlookScope} and {gmailScope}. When the same detail changed on both sides, " + s.Conflicts switch
+            {
+                ConflictRule.PreferGmail => "Gmail's version wins.",
+                ConflictRule.NewestWins => "the most recent edit wins.",
+                _ => "Outlook's version wins.",
+            },
+            _ => $"Outlook → Gmail: {outlookScope} are copied to Gmail. Outlook is the master copy and is never changed.",
+        };
     }
 
     // ---- Advanced tab ---------------------------------------------------------------------------

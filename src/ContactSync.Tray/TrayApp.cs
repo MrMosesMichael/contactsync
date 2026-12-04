@@ -3,6 +3,7 @@ using System.Net.NetworkInformation;
 using ContactSync.Core.Engine;
 using ContactSync.Core.Infrastructure;
 using ContactSync.Core.Matching;
+using ContactSync.Core.Model;
 using ContactSync.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
@@ -431,6 +432,54 @@ internal sealed class TrayApp : ApplicationContext
         else Dialogs.Info(owner, string.Join("\n\n", lines));
 
         if (result.Merged > 0 && firstSyncApproved && syncAfterwards) await SyncNowAsync();
+    }
+
+    /// <summary>
+    /// Lets the user choose how to sync. Reads the Outlook folders and categories and the Gmail labels first, so they
+    /// can be ticked instead of typed. A change only takes effect once its first sync is previewed and approved.
+    /// </summary>
+    public async Task ChangeSyncModeAsync(IWin32Window owner)
+    {
+        IReadOnlyCollection<string> folders = [], categories = [], labels = [];
+        try
+        {
+            (folders, categories, labels) = await BusyDialog.RunAsync(owner, "Reading your folders, categories and labels…", async ct =>
+            {
+                var outlook = await (await Host.SourceAsync()).ReadAllAsync(ct);
+                var gmail = await Host.Target().ReadAllAsync(ct);
+                return ((IReadOnlyCollection<string>)outlook.Select(c => c.FolderPath ?? "").Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                        (IReadOnlyCollection<string>)outlook.SelectMany(c => c.Categories).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                        (IReadOnlyCollection<string>)gmail.SelectMany(g => g.Data.Categories)
+                            .Where(l => !GmailLabels.Reserved.Contains(l) && !string.Equals(l, GmailLabels.Managed, StringComparison.OrdinalIgnoreCase))
+                            .Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+            }, TimeSpan.FromMinutes(5));
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Couldn't read folders and labels for the sync settings");
+            if (!Dialogs.Confirm(owner, "Couldn't read the Outlook folders and Gmail labels (" + ex.Message + ").\n\n" +
+                                        "Change the sync settings anyway? You can still type a Gmail label."))
+                return;
+        }
+
+        SyncSettings chosen;
+        using (var form = new SyncModeForm(Host.Settings.Sync, folders, categories, labels))
+        {
+            if (form.ShowDialog(owner) != DialogResult.OK || form.Result is null) return;
+            chosen = form.Result;
+        }
+        if (chosen.Signature() == Host.Settings.Sync.Signature() && chosen.Conflicts == Host.Settings.Sync.Conflicts) return;
+
+        Host.Settings.Sync = chosen;
+        Host.SaveSettings();
+        _log.LogInformation("Sync settings changed: {Direction}, conflicts {Conflicts}, Outlook scope {OutlookScope}, Gmail scope {GmailScope}",
+            chosen.Direction, chosen.Conflicts, chosen.OutlookScope.Mode, chosen.GmailScope.Mode);
+        if (SyncEngine.IsApproved(Host.State, chosen)) return; // e.g. back to settings that were already approved
+        if (!IsSetUp && Host.State.GetValue(StateKeys.FirstSyncApproved) != "true") return; // still setting up: the first sync covers it
+
+        if (Dialogs.Confirm(owner, "Saved. Nothing syncs with the new settings until you've looked at a preview and approved it.\n\nPreview now?"))
+            await ReviewAsync(owner);
     }
 
     public void ExportDiagnostics(IWin32Window? owner)
