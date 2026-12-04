@@ -52,6 +52,11 @@ public sealed class SqliteStateStore : ISyncStateStore
             PRIMARY KEY (gmail_resource, source_id)
         );
         """,
+        // v4: two-way sync. The agreed contact after the last sync (merge base) and the Outlook-side fingerprint.
+        """
+        ALTER TABLE links ADD COLUMN base_json TEXT;
+        ALTER TABLE links ADD COLUMN outlook_hash TEXT;
+        """,
     ];
 
     public SqliteStateStore(string dbPath)
@@ -99,7 +104,7 @@ public sealed class SqliteStateStore : ISyncStateStore
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT source_id, resource_name, content_hash, gmail_hash, updated_utc FROM links;";
+        cmd.CommandText = "SELECT source_id, resource_name, content_hash, gmail_hash, updated_utc, base_json, outlook_hash FROM links;";
         using var r = cmd.ExecuteReader();
         var result = new Dictionary<string, LinkState>(StringComparer.Ordinal);
         while (r.Read())
@@ -107,7 +112,9 @@ public sealed class SqliteStateStore : ISyncStateStore
             result[r.GetString(0)] = new LinkState(
                 r.GetString(0), r.GetString(1), r.GetString(2),
                 r.IsDBNull(3) ? null : r.GetString(3),
-                DateTimeOffset.Parse(r.GetString(4)));
+                DateTimeOffset.Parse(r.GetString(4)),
+                r.IsDBNull(5) ? null : r.GetString(5),
+                r.IsDBNull(6) ? null : r.GetString(6));
         }
         return result;
     }
@@ -119,19 +126,23 @@ public sealed class SqliteStateStore : ISyncStateStore
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO links (source_id, resource_name, content_hash, gmail_hash, updated_utc)
-            VALUES ($s, $r, $h, $e, $u)
+            INSERT INTO links (source_id, resource_name, content_hash, gmail_hash, updated_utc, base_json, outlook_hash)
+            VALUES ($s, $r, $h, $e, $u, $b, $o)
             ON CONFLICT(source_id) DO UPDATE SET
                 resource_name = excluded.resource_name,
                 content_hash  = excluded.content_hash,
                 gmail_hash    = excluded.gmail_hash,
-                updated_utc   = excluded.updated_utc;
+                updated_utc   = excluded.updated_utc,
+                base_json     = excluded.base_json,
+                outlook_hash  = excluded.outlook_hash;
             """;
         var ps = cmd.Parameters.Add("$s", SqliteType.Text);
         var pr = cmd.Parameters.Add("$r", SqliteType.Text);
         var ph = cmd.Parameters.Add("$h", SqliteType.Text);
         var pe = cmd.Parameters.Add("$e", SqliteType.Text);
         var pu = cmd.Parameters.Add("$u", SqliteType.Text);
+        var pb = cmd.Parameters.Add("$b", SqliteType.Text);
+        var po = cmd.Parameters.Add("$o", SqliteType.Text);
         foreach (var l in links)
         {
             ps.Value = l.SourceId;
@@ -139,6 +150,8 @@ public sealed class SqliteStateStore : ISyncStateStore
             ph.Value = l.ContentHash;
             pe.Value = (object?)l.GmailHash ?? DBNull.Value;
             pu.Value = l.UpdatedUtc.ToString("O");
+            pb.Value = (object?)l.BaseJson ?? DBNull.Value;
+            po.Value = (object?)l.OutlookHash ?? DBNull.Value;
             cmd.ExecuteNonQuery();
         }
         tx.Commit();

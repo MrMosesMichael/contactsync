@@ -16,6 +16,29 @@ public interface IContactSource
     Task<IReadOnlyList<Contact>> ReadAllAsync(CancellationToken ct);
 }
 
+/// <summary>
+/// Outlook with writes, for Gmail → Outlook and two-way sync, and for merges that keep Gmail's details.
+/// Every write sends the contact fitted to Outlook's slots (<see cref="OutlookShape.Project"/>) and replaces all
+/// synced fields, so what Outlook holds afterwards is exactly the projected contact.
+/// </summary>
+public interface IWritableContactSource : IContactSource
+{
+    /// <summary>Creates a contact in the default Contacts folder (or <paramref name="folderId"/>), marked as linked
+    /// to <paramref name="linkedId"/>. Returns it as Outlook stored it. Not retried on network errors: a lost
+    /// response could otherwise create it twice.</summary>
+    Task<Contact> CreateAsync(Contact desired, string? linkedId, string? folderId, CancellationToken ct);
+
+    /// <summary>Replaces the synced fields of <paramref name="existingId"/> with <paramref name="desired"/> and sets
+    /// its link marker. Returns it as Outlook stored it.</summary>
+    Task<Contact> UpdateAsync(string existingId, Contact desired, string? linkedId, CancellationToken ct);
+
+    /// <summary>Sets or clears only the link marker.</summary>
+    Task SetLinkAsync(string existingId, string? linkedId, CancellationToken ct);
+
+    /// <summary>Deletes a contact. Outlook keeps it in Deleted Items, where it can be restored.</summary>
+    Task DeleteAsync(string existingId, CancellationToken ct);
+}
+
 /// <summary>The mirror address book (Gmail).</summary>
 public interface IContactTarget
 {
@@ -82,6 +105,17 @@ public interface ISecretStore
 /// <param name="GmailHash">Hash of the Gmail contact exactly as Google returned it right after our last write.
 /// If the live Gmail contact hashes differently, someone edited it on the phone or in Gmail.
 /// (Google etags can't be used for this; they're shared across contacts.)</param>
-public sealed record LinkState(string SourceId, string ResourceName, string ContentHash, string? GmailHash, DateTimeOffset UpdatedUtc);
+/// <param name="BaseJson">Two-way: the contact both sides agreed on after the last sync (canonical JSON), the common
+/// ancestor for three-way merges. Null until the first two-way sync of this pair.</param>
+/// <param name="OutlookHash">Hash of the Outlook contact, in Outlook's shape, right after the last sync. If the live
+/// contact hashes differently, it was edited in Outlook.</param>
+public sealed record LinkState(
+    string SourceId,
+    string ResourceName,
+    string ContentHash,
+    string? GmailHash,
+    DateTimeOffset UpdatedUtc,
+    string? BaseJson = null,
+    string? OutlookHash = null);
 
 public sealed record RunRecord(long Id, DateTimeOffset StartedUtc, DateTimeOffset? FinishedUtc, string Mode, string? Outcome, string? Summary);

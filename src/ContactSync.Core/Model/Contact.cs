@@ -55,6 +55,18 @@ public sealed record Contact
     public string? Notes { get; init; }
     public IReadOnlyList<string> Categories { get; init; } = [];
 
+    // ---- Metadata, not content: never hashed or compared. ----
+
+    /// <summary>Outlook: ID of the folder the contact is in.</summary>
+    public string? FolderId { get; init; }
+
+    /// <summary>Outlook: the Gmail contact this one is linked to (ContactSync's marker on the Outlook contact),
+    /// when Outlook writes are enabled. Null if it isn't linked or markers weren't read.</summary>
+    public string? LinkedId { get; init; }
+
+    /// <summary>When the contact was last changed, as its service reports it (used by "newest edit wins").</summary>
+    public DateTimeOffset? ModifiedUtc { get; init; }
+
     /// <summary>Labels this contact should carry in Gmail (besides the managed "From Outlook" label): its folder path, then its categories.</summary>
     [JsonIgnore]
     public IReadOnlyList<string> Labels

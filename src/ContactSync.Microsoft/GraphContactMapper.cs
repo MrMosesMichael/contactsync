@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Nodes;
 using ContactSync.Core.Matching;
 using ContactSync.Core.Model;
 using GContact = Microsoft.Graph.Models.Contact;
@@ -18,6 +19,15 @@ internal static class GraphContactMapper
         "companyName", "jobTitle", "department", "emailAddresses", "businessPhones", "homePhones", "mobilePhone",
         "businessAddress", "homeAddress", "otherAddress", "birthday", "personalNotes", "categories", "businessHomePage",
     ];
+
+    /// <summary>ContactSync's marker on an Outlook contact: the Gmail contact it's linked to. A named MAPI property in
+    /// ContactSync's own property set, so it never clashes with anything else and survives moves between folders.</summary>
+    public const string LinkPropertyId = "String {8e3c2f6a-4b1d-4c7e-9a52-3f0d6b7e1c94} Name ContactSyncLink";
+
+    /// <summary>Extra fields read when Outlook writes are enabled.</summary>
+    public static readonly string[] WriteModeFields = ["lastModifiedDateTime"];
+
+    public static readonly string[] LinkExpand = [$"singleValueExtendedProperties($filter=id eq '{LinkPropertyId}')"];
 
     public static Contact ToContact(GContact g, string? folderPath)
     {
@@ -56,6 +66,10 @@ internal static class GraphContactMapper
             Birthday = ToPartialDate(g.Birthday),
             Notes = g.PersonalNotes,
             Categories = (g.Categories ?? []).Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c!).ToList(),
+            FolderId = g.ParentFolderId,
+            LinkedId = g.SingleValueExtendedProperties?
+                .FirstOrDefault(p => string.Equals(p.Id, LinkPropertyId, StringComparison.OrdinalIgnoreCase))?.Value is { Length: > 0 } link ? link : null,
+            ModifiedUtc = g.LastModifiedDateTime,
         };
         return ContactNormalizer.Normalize(contact);
     }
@@ -79,6 +93,59 @@ internal static class GraphContactMapper
         var d = value.Value.UtcDateTime.AddHours(12).Date;
         return new PartialDate(d.Year <= 1604 ? null : d.Year, d.Month, d.Day);
     }
+
+    /// <summary>
+    /// The JSON body for creating or replacing an Outlook contact: <paramref name="contact"/> fitted to Outlook's slots,
+    /// with every synced field present (null or [] clears it), plus the link marker. Graph ignores fields a body
+    /// leaves out, so sending them all makes the stored contact exactly the projected one.
+    /// </summary>
+    public static JsonObject ToGraphBody(Contact contact, string? linkedId)
+    {
+        var c = OutlookShape.Project(contact);
+        var phones = c.Phones;
+        var body = new JsonObject
+        {
+            ["title"] = c.Prefix,
+            ["givenName"] = c.GivenName,
+            ["middleName"] = c.MiddleName,
+            ["surname"] = c.Surname,
+            ["generation"] = c.Suffix,
+            ["displayName"] = c.DisplayName,
+            ["nickName"] = c.Nickname,
+            ["companyName"] = c.Company,
+            ["jobTitle"] = c.JobTitle,
+            ["department"] = c.Department,
+            ["emailAddresses"] = new JsonArray(c.Emails.Select(e => (JsonNode)new JsonObject { ["address"] = e.Address, ["name"] = e.Address }).ToArray()),
+            ["mobilePhone"] = phones.FirstOrDefault(p => p.Kind == PhoneKind.Mobile)?.Number,
+            ["businessPhones"] = new JsonArray(phones.Where(p => p.Kind == PhoneKind.Work).Select(p => (JsonNode?)p.Number).ToArray()),
+            ["homePhones"] = new JsonArray(phones.Where(p => p.Kind == PhoneKind.Home).Select(p => (JsonNode?)p.Number).ToArray()),
+            ["businessAddress"] = AddressJson(c.Addresses.FirstOrDefault(a => a.Kind == AddressKind.Work)),
+            ["homeAddress"] = AddressJson(c.Addresses.FirstOrDefault(a => a.Kind == AddressKind.Home)),
+            ["otherAddress"] = AddressJson(c.Addresses.FirstOrDefault(a => a.Kind == AddressKind.Other)),
+            ["businessHomePage"] = c.Websites.FirstOrDefault(),
+            // Midnight UTC, as Graph documents; ToPartialDate reads it back as the same day.
+            ["birthday"] = c.Birthday is { Year: { } year } b
+                ? new DateTimeOffset(year, b.Month, b.Day, 0, 0, 0, TimeSpan.Zero).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)
+                : null,
+            ["personalNotes"] = c.Notes,
+            ["categories"] = new JsonArray(c.Categories.Select(x => (JsonNode?)x).ToArray()),
+            ["singleValueExtendedProperties"] = LinkJson(linkedId),
+        };
+        return body;
+    }
+
+    /// <summary>The marker as Graph expects it. Graph can't remove an extended property, so "no link" is an empty value.</summary>
+    public static JsonArray LinkJson(string? linkedId) =>
+        new(new JsonObject { ["id"] = LinkPropertyId, ["value"] = linkedId ?? "" });
+
+    private static JsonObject AddressJson(PostalAddress? a) => new()
+    {
+        ["street"] = a?.Street,
+        ["city"] = a?.City,
+        ["state"] = a?.Region,
+        ["postalCode"] = a?.PostalCode,
+        ["countryOrRegion"] = a?.Country,
+    };
 
     private static void AddAddress(List<PostalAddress> list, GAddress? a, AddressKind kind)
     {

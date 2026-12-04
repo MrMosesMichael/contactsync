@@ -34,6 +34,9 @@ public sealed class AppSettings
 
     public SafetyOptions Safety { get; set; } = new();
 
+    /// <summary>Direction, conflict rule and which contacts are in scope.</summary>
+    public SyncSettings Sync { get; set; } = new();
+
     public int BackupsToKeep { get; set; } = 10;
     public int BackupIntervalDays { get; set; } = 7;
 

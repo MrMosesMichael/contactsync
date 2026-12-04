@@ -20,7 +20,7 @@ namespace ContactSync.Microsoft;
 /// Reads the signed-in user's contacts (default Contacts folder plus every subfolder) through Microsoft Graph.
 /// Uses immutable IDs, so a contact keeps its identity when it moves between folders.
 /// </summary>
-public sealed class GraphContactSource : IContactSource
+public sealed class GraphContactSource : IWritableContactSource
 {
     private const string PreferImmutableIds = "IdType=\"ImmutableId\"";
     private const int PageSize = 250;
@@ -29,11 +29,17 @@ public sealed class GraphContactSource : IContactSource
     private readonly GraphServiceClient _graph;
     private readonly HashSet<string> _excludedFolders;
     private readonly ILogger<GraphContactSource> _log;
+    private readonly bool _writeMode;
+    private readonly GraphContactWriter _writer;
 
-    public GraphContactSource(MicrosoftAuth auth, IEnumerable<string> excludedFolders, ILogger<GraphContactSource> log)
+    /// <param name="writeMode">Gmail → Outlook and two-way: also read ContactSync's link markers and modification
+    /// times. Off for Outlook → Gmail, whose reads stay exactly as they were.</param>
+    public GraphContactSource(MicrosoftAuth auth, IEnumerable<string> excludedFolders, ILogger<GraphContactSource> log, bool writeMode = false)
     {
         _auth = auth;
         _log = log;
+        _writeMode = writeMode;
+        _writer = new GraphContactWriter(auth, log);
         _excludedFolders = new HashSet<string>(excludedFolders, StringComparer.OrdinalIgnoreCase);
         _graph = new GraphServiceClient(new BaseBearerTokenAuthenticationProvider(new MsalTokenProvider(auth)));
     }
@@ -87,13 +93,26 @@ public sealed class GraphContactSource : IContactSource
     }
 
     /// <summary>Excluded by name, plus GUID-named folders, which are Exchange/Teams internals, not user folders.</summary>
+    public Task<Contact> CreateAsync(Contact desired, string? linkedId, string? folderId, CancellationToken ct) =>
+        _writer.CreateAsync(desired, linkedId, folderId, ct);
+
+    public Task<Contact> UpdateAsync(string existingId, Contact desired, string? linkedId, CancellationToken ct) =>
+        _writer.UpdateAsync(existingId, desired, linkedId, ct);
+
+    public Task SetLinkAsync(string existingId, string? linkedId, CancellationToken ct) => _writer.SetLinkAsync(existingId, linkedId, ct);
+
+    public Task DeleteAsync(string existingId, CancellationToken ct) => _writer.DeleteAsync(existingId, ct);
+
     private bool IsExcluded(string name) =>
         _excludedFolders.Contains(name) || (name.StartsWith('{') && Guid.TryParse(name.Trim('{', '}'), out _));
 
-    private static void Configure(RequestConfiguration<global::Microsoft.Graph.Me.Contacts.ContactsRequestBuilder.ContactsRequestBuilderGetQueryParameters> cfg)
+    private string[] Select => _writeMode ? [.. GraphContactMapper.SelectFields, .. GraphContactMapper.WriteModeFields] : GraphContactMapper.SelectFields;
+
+    private void Configure(RequestConfiguration<global::Microsoft.Graph.Me.Contacts.ContactsRequestBuilder.ContactsRequestBuilderGetQueryParameters> cfg)
     {
         cfg.QueryParameters.Top = PageSize;
-        cfg.QueryParameters.Select = GraphContactMapper.SelectFields;
+        cfg.QueryParameters.Select = Select;
+        if (_writeMode) cfg.QueryParameters.Expand = GraphContactMapper.LinkExpand;
         cfg.Headers.Add("Prefer", PreferImmutableIds);
     }
 
@@ -103,10 +122,11 @@ public sealed class GraphContactSource : IContactSource
         cfg.Headers.Add("Prefer", PreferImmutableIds);
     }
 
-    private static void Configure(RequestConfiguration<global::Microsoft.Graph.Me.ContactFolders.Item.Contacts.ContactsRequestBuilder.ContactsRequestBuilderGetQueryParameters> cfg)
+    private void Configure(RequestConfiguration<global::Microsoft.Graph.Me.ContactFolders.Item.Contacts.ContactsRequestBuilder.ContactsRequestBuilderGetQueryParameters> cfg)
     {
         cfg.QueryParameters.Top = PageSize;
-        cfg.QueryParameters.Select = GraphContactMapper.SelectFields;
+        cfg.QueryParameters.Select = Select;
+        if (_writeMode) cfg.QueryParameters.Expand = GraphContactMapper.LinkExpand;
         cfg.Headers.Add("Prefer", PreferImmutableIds);
     }
 

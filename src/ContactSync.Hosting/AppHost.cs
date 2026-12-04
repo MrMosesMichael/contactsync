@@ -109,10 +109,11 @@ public sealed class AppHost : IDisposable, ISyncRunner
             return _googleAuth ??= new GoogleAuth(Settings.Google, Secrets, Loggers.CreateLogger("GoogleAuth"));
     }
 
-    public async Task<IContactSource> SourceAsync()
+    public async Task<IWritableContactSource> SourceAsync()
     {
         if (TestSourceFile is not null) return new JsonFileContactSource(TestSourceFile);
-        return new GraphContactSource(await MicrosoftAuthAsync().ConfigureAwait(false), Settings.ExcludedFolders, Logger<GraphContactSource>());
+        return new GraphContactSource(await MicrosoftAuthAsync().ConfigureAwait(false), Settings.ExcludedFolders, Logger<GraphContactSource>(),
+            writeMode: Settings.Sync.WritesOutlook);
     }
 
     public GooglePeopleTarget Target() => new(GoogleAuth(), Logger<GooglePeopleTarget>());
