@@ -134,7 +134,15 @@ public sealed class SyncEngine(
                 break;
             }
             default:
-                throw new NotSupportedException("Two-way sync isn't available in this version yet.");
+            {
+                // Possible duplicates among the contacts that would be copied either way; they wait for review.
+                var pairing = Pairing.Build(outlookAll, gmail, links);
+                var newOutlook = pairing.UnpairedOutlook.Where(sync.OutlookScope.Includes).ToList();
+                var newGmail = pairing.UnpairedGmail.Where(g => g.ManagedSourceId is null && sync.GmailScope.Includes(g.Data)).ToList();
+                duplicates = DuplicateMatcher.Find(newOutlook, newGmail, decisions);
+                plan = TwoWayPlanner.Plan(new TwoWayPlanner.Input(outlookAll, gmail, links, sync, settings.Safety, request.AllowLargeDeletes, decisions, duplicates));
+                break;
+            }
         }
         foreach (var w in plan.Warnings) log.LogWarning("{Warning}", w);
         log.LogInformation("Plan: {Summary}", plan.Summary);
@@ -186,6 +194,8 @@ public sealed class SyncEngine(
             return new SyncResult(SyncOutcome.NeedsFirstSyncApproval, plan, WriteReport(plan, "first-sync"), [], TimeSpan.Zero);
         }
 
+        if (settings.Sync.Direction == SyncDirection.TwoWay)
+            return await ExecuteTwoWayAsync(request, plan, outlookAll, gmail, firstSyncApproved, ct).ConfigureAwait(false);
         if (settings.Sync.Direction != SyncDirection.OutlookToGmail)
             return await ExecuteOutlookAsync(request, plan, outlookAll, firstSyncApproved, ct).ConfigureAwait(false);
 
@@ -262,6 +272,145 @@ public sealed class SyncEngine(
         MarkApproved();
         return new SyncResult(SyncOutcome.Applied, plan, null, backups, TimeSpan.Zero);
     }
+
+    /// <summary>
+    /// Two-way. Order: back up both sides; deletes and unlinks; then each pair's writes. New contacts are created on
+    /// the receiving side with ContactSync's marker, then the marker is set on the side they came from. The link
+    /// record (with the new base) is saved after each pair, so an interrupted run leaves consistent state: the next
+    /// run pairs the halves through their markers and carries on.
+    /// </summary>
+    private async Task<SyncResult> ExecuteTwoWayAsync(SyncRequest request, SyncPlan plan, IReadOnlyList<Contact> outlookAll,
+        IReadOnlyList<TargetContact> gmailAll, bool approved, CancellationToken ct)
+    {
+        var writer = source as IWritableContactSource
+                     ?? throw new InvalidOperationException("This Outlook connection can't write contacts.");
+        var sync = settings.Sync;
+        var folderLabels = TwoWayPlanner.FolderLabels(outlookAll);
+        Contact G(TargetContact g) => TwoWayPlanner.GmailContent(g, folderLabels);
+
+        if (!plan.HasChanges)
+        {
+            foreach (var op in plan.TwoWay)
+            {
+                var o = op.Outlook!;
+                if (o.LinkedId != op.Gmail!.ResourceName)
+                {
+                    await writer.SetLinkAsync(o.SourceId, op.Gmail.ResourceName, ct).ConfigureAwait(false);
+                    o = o with { LinkedId = op.Gmail.ResourceName };
+                }
+                SaveTwoWayLink(o, op.Gmail, op.Result, G);
+            }
+            MarkApproved();
+            return new SyncResult(SyncOutcome.NoChanges, plan, null, [], TimeSpan.Zero);
+        }
+
+        var force = !approved || request.AllowLargeDeletes || plan.Merges.Count > 0;
+        var backups = new List<string>();
+        if (plan.Creates.Count + plan.Updates.Count + plan.Deletes.Count + plan.GmailUnlinks.Count > 0)
+            backups.AddRange(await BackupIfDueAsync(force || plan.Deletes.Count > 0, ct).ConfigureAwait(false));
+        if (plan.Outlook.Count > 0)
+            backups.AddRange(BackupOutlookIfDue(outlookAll, force || plan.Outlook.Deletes.Count > 0));
+
+        // Labels: every category the merged contacts carry plus their folders, and every label managed before.
+        var gmailWrites = plan.TwoWay.Where(o => o.WriteGmail && o.Outlook is not null).ToList();
+        var desiredLabels = gmailWrites.SelectMany(o => TwoWayPlanner.GmailDesired(o.Result, o.Outlook!.SourceId, o.Outlook.FolderPath).Labels)
+            .Concat(plan.TwoWay.Where(o => o.Outlook is null).SelectMany(o => o.Result.Categories))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var owned = desiredLabels.Concat(LoadOwnedLabels()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        await target.PrepareLabelsAsync(desiredLabels, owned, ct).ConfigureAwait(false);
+        state.SetValue(StateKeys.OwnedLabels, JsonSerializer.Serialize(owned));
+
+        // Deletes and unlinks.
+        foreach (var d in plan.Outlook.Deletes)
+        {
+            await writer.DeleteAsync(d.Existing.SourceId, ct).ConfigureAwait(false);
+            state.RemoveLinksBySourceId([d.Existing.SourceId]);
+        }
+        foreach (var u in plan.Outlook.Unlinks)
+        {
+            await writer.SetLinkAsync(u.SourceId, null, ct).ConfigureAwait(false);
+            state.RemoveLinksBySourceId([u.SourceId]);
+        }
+        foreach (var group in plan.Deletes.GroupBy(d => d.Reason == DeleteReason.MergedIntoOutlook))
+            foreach (var chunk in group.Chunk(target.MaxBatchSize))
+            {
+                await target.DeleteAsync(chunk.Select(d => d.Existing).ToList(), userApprovedGmailOnly: group.Key, ct).ConfigureAwait(false);
+                state.RemoveLinksByResourceName(chunk.Select(d => d.Existing.ResourceName));
+            }
+        foreach (var chunk in plan.GmailUnlinks.Chunk(target.MaxBatchSize))
+        {
+            await target.UnlinkAsync(chunk, ct).ConfigureAwait(false);
+            state.RemoveLinksByResourceName(chunk.Select(t => t.ResourceName));
+        }
+
+        // New in Gmail → create in Outlook first (marked with the Gmail contact), so the Gmail write below can carry
+        // the new Outlook ID.
+        var outlookFor = new Dictionary<TwoWayOp, Contact>(ReferenceEqualityComparer.Instance);
+        foreach (var op in plan.TwoWay)
+        {
+            if (op.Outlook is not null) { outlookFor[op] = op.Outlook; continue; }
+            outlookFor[op] = await writer.CreateAsync(TwoWayPlanner.OutlookDesired(op.Result), op.Gmail!.ResourceName, folderId: null, ct).ConfigureAwait(false);
+        }
+
+        // Gmail writes, in batches: creates for contacts new in Outlook, updates for the rest.
+        var gmailFor = new Dictionary<TwoWayOp, TargetContact>(ReferenceEqualityComparer.Instance);
+        foreach (var op in plan.TwoWay.Where(o => !o.WriteGmail)) gmailFor[op] = op.Gmail!;
+        foreach (var chunk in plan.TwoWay.Where(o => o.WriteGmail && o.Gmail is null).Chunk(target.MaxBatchSize))
+        {
+            var created = await target.CreateAsync(chunk.Select(o => GmailOp(o, outlookFor[o])).Cast<CreateOp>().ToList(), ct).ConfigureAwait(false);
+            var bySource = created.Where(t => t.ManagedSourceId is not null).ToDictionary(t => t.ManagedSourceId!, StringComparer.Ordinal);
+            foreach (var op in chunk)
+                if (bySource.TryGetValue(outlookFor[op].SourceId, out var t)) gmailFor[op] = t;
+        }
+        foreach (var chunk in plan.TwoWay.Where(o => o.WriteGmail && o.Gmail is not null).Chunk(target.MaxBatchSize))
+        {
+            var updated = await target.UpdateAsync(chunk.Select(o => GmailOp(o, outlookFor[o])).Cast<UpdateOp>().ToList(), ct).ConfigureAwait(false);
+            var byName = updated.ToDictionary(t => t.ResourceName, StringComparer.Ordinal);
+            foreach (var op in chunk)
+                if (byName.TryGetValue(op.Gmail!.ResourceName, out var t)) gmailFor[op] = t;
+        }
+
+        // Outlook writes for existing contacts (content and/or marker), then save each pair's link.
+        foreach (var op in plan.TwoWay)
+        {
+            if (!gmailFor.TryGetValue(op, out var g)) continue; // its Gmail write failed; the next run retries
+            var o = outlookFor[op];
+            if (op.Outlook is not null)
+            {
+                if (op.WriteOutlook) o = await writer.UpdateAsync(o.SourceId, TwoWayPlanner.OutlookDesired(op.Result), g.ResourceName, ct).ConfigureAwait(false);
+                else if (o.LinkedId != g.ResourceName)
+                {
+                    await writer.SetLinkAsync(o.SourceId, g.ResourceName, ct).ConfigureAwait(false);
+                    o = o with { LinkedId = g.ResourceName };
+                }
+            }
+            SaveTwoWayLink(o, g, op.Result, G);
+        }
+
+        log.LogInformation("Two-way sync: Gmail {GC} created, {GU} updated, {GD} deleted; Outlook {OC} created, {OU} updated, {OD} deleted; {Conflicts} conflicts",
+            plan.Creates.Count, plan.Updates.Count, plan.Deletes.Count, plan.Outlook.Creates.Count, plan.Outlook.Updates.Count, plan.Outlook.Deletes.Count, plan.ConflictCount);
+        foreach (var op in plan.TwoWay)
+            foreach (var c in op.Conflicts)
+                log.LogInformation("Conflict for {Contact}: {Field} changed on both sides; kept {Winner}'s", op.Result.BestName, c.Field, c.Winner);
+
+        if (plan.Merges.Count > 0) state.RemoveMatchDecisions(plan.Merges.Select(m => m.Decision));
+        MarkApproved();
+        return new SyncResult(SyncOutcome.Applied, plan, null, backups, TimeSpan.Zero);
+    }
+
+    private static object GmailOp(TwoWayOp op, Contact outlook)
+    {
+        var desired = TwoWayPlanner.GmailDesired(op.Result, outlook.SourceId, outlook.FolderPath);
+        var hash = ContentHasher.Compute(desired);
+        return op.Gmail is null
+            ? new CreateOp(desired, hash)
+            : new UpdateOp(op.Gmail, desired, hash, op.Merge is not null ? UpdateReason.Adopted : UpdateReason.ContentChanged);
+    }
+
+    private void SaveTwoWayLink(Contact outlook, TargetContact gmail, Contact result, Func<TargetContact, Contact> gmailContent) =>
+        state.UpsertLinks([new LinkState(outlook.SourceId, gmail.ResourceName, ContentHasher.Compute(result),
+            TwoWayPlanner.GmailHash(gmailContent(gmail)), DateTimeOffset.UtcNow,
+            BaseJson: TwoWayPlanner.ToBaseJson(result), OutlookHash: TwoWayPlanner.OutlookHash(outlook))]);
 
     private async Task ApplyLinkOpsAsync(IWritableContactSource writer, IReadOnlyList<OutlookLinkOp> ops, CancellationToken ct)
     {

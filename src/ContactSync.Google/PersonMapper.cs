@@ -106,6 +106,7 @@ internal static class PersonMapper
             Birthday = bday is { Month: { } m, Day: { } d } ? new PartialDate(bday.Year is > 0 ? bday.Year : null, m, d) : null,
             Notes = p.Biographies?.FirstOrDefault()?.Value,
             Categories = labels,
+            ModifiedUtc = p.Metadata?.Sources?.Where(s => s.Type == "CONTACT").Select(s => s.UpdateTimeDateTimeOffset).FirstOrDefault(t => t is not null),
         });
     }
 

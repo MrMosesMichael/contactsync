@@ -89,7 +89,7 @@ public sealed record ContactAdditions
 
     private static bool SameText(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
-    private static string SiteKey(string url)
+    internal static string SiteKey(string url)
     {
         var s = url.Trim().ToLowerInvariant();
         foreach (var prefix in new[] { "https://", "http://" }) if (s.StartsWith(prefix, StringComparison.Ordinal)) s = s[prefix.Length..];
@@ -98,6 +98,6 @@ public sealed record ContactAdditions
     }
 
     /// <summary>Street + postal code (or city) ignoring case and punctuation; the address kind doesn't matter.</summary>
-    private static string AddressKey(PostalAddress a) =>
+    internal static string AddressKey(PostalAddress a) =>
         $"{NameMatching.Clean(a.Street)}|{NameMatching.Clean(a.PostalCode) ?? NameMatching.Clean(a.City)}";
 }

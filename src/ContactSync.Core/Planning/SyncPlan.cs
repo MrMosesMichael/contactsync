@@ -53,6 +53,28 @@ public sealed record OutlookChanges
     public int Count => Creates.Count + Updates.Count + Deletes.Count + Unlinks.Count;
 }
 
+/// <summary>Two-way: the same detail was changed differently on both sides; <paramref name="Kept"/> won.</summary>
+public sealed record FieldConflict(string Field, string? Kept, string? Dropped, string Winner);
+
+/// <summary>
+/// Two-way: one synced person and what this run does to it. <paramref name="Result"/> is the merged contact both
+/// sides agree on afterwards (Gmail-capable: Outlook gets it fitted to its slots). A null <paramref name="Outlook"/>
+/// or <paramref name="Gmail"/> means that side gets a new contact.
+/// </summary>
+public sealed record TwoWayOp(
+    Contact? Outlook,
+    TargetContact? Gmail,
+    Contact Result,
+    bool WriteOutlook,
+    bool WriteGmail,
+    IReadOnlyList<FieldConflict> Conflicts,
+    MergeOp? Merge = null)
+{
+    /// <summary>True when only the local link record needs saving (no contact changes).</summary>
+    public bool LinkOnly => !WriteOutlook && !WriteGmail && Outlook is not null && Gmail is not null
+                            && Outlook.LinkedId == Gmail.ResourceName && Gmail.ManagedSourceId == Outlook.SourceId;
+}
+
 public sealed record CreateOp(Contact Desired, string Hash);
 
 public sealed record UpdateOp(TargetContact Existing, Contact Desired, string Hash, UpdateReason Reason);
@@ -84,14 +106,32 @@ public sealed record SyncPlan(
     /// <summary>Contacts only in Outlook, left alone (Gmail → Outlook).</summary>
     public int OutlookOnlyCount { get; init; }
 
+    /// <summary>Two-way: every pair this run changes or links. The Gmail and Outlook lists above show the same
+    /// changes for reports and the review window; two-way runs execute these.</summary>
+    public IReadOnlyList<TwoWayOp> TwoWay { get; init; } = [];
+
+    /// <summary>Two-way: contacts not copied yet because they may be the same person as one on the other side.</summary>
+    public int AwaitingReview { get; init; }
+
+    public int ConflictCount => TwoWay.Sum(t => t.Conflicts.Count);
+
+    /// <summary>Planned by <see cref="TwoWayPlanner"/>.</summary>
+    public bool IsTwoWay { get; init; }
+
     public bool IsHeld => HoldReason is not null;
     public bool HasChanges => Creates.Count + Updates.Count + Deletes.Count + GmailUnlinks.Count + Outlook.Count > 0;
 
     /// <summary>True when the plan has link bookkeeping to save even if nothing changes.</summary>
-    public bool HasLinkWork => Outlook.Links.Count > 0;
+    public bool HasLinkWork => Outlook.Links.Count > 0 || TwoWay.Count > 0;
 
-    public string Summary =>
-        Outlook.Count + Outlook.Links.Count + OutlookOnlyCount > 0 && Creates.Count + Updates.Count + Deletes.Count == 0
+    public string Summary => IsTwoWay
+        ? $"Gmail: create {Creates.Count}, update {Updates.Count}, delete {Deletes.Count}; " +
+          $"Outlook: create {Outlook.Creates.Count}, update {Outlook.Updates.Count}, delete {Outlook.Deletes.Count}; " +
+          (GmailUnlinks.Count + Outlook.Unlinks.Count > 0 ? $"unlink {GmailUnlinks.Count + Outlook.Unlinks.Count}, " : "") +
+          (ConflictCount > 0 ? $"conflicts {ConflictCount}, " : "") +
+          (AwaitingReview > 0 ? $"awaiting duplicate review {AwaitingReview}, " : "") +
+          $"unchanged {UnchangedCount}" + (IsHeld ? $" — HELD: {HoldReason}" : "")
+        : Outlook.Count + Outlook.Links.Count + OutlookOnlyCount > 0 && Creates.Count + Updates.Count + Deletes.Count == 0
             ? $"Outlook: create {Outlook.Creates.Count}, update {Outlook.Updates.Count}, delete {Outlook.Deletes.Count}, " +
               (Outlook.Unlinks.Count > 0 ? $"unlink {Outlook.Unlinks.Count}, " : "") +
               $"unchanged {UnchangedCount}, " + (Merges.Count > 0 ? $"merged duplicates {Merges.Count}, " : "") +
